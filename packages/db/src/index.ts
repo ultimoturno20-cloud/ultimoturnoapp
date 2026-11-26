@@ -2,6 +2,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
+import { guardMaultPriceReferences } from "./mault-price-references.js";
 import { createRequire } from "node:module";
 import type { PGlite } from "@electric-sql/pglite";
 import { parse } from "csv-parse/sync";
@@ -15,7 +16,7 @@ export { getStoreSettings, saveStoreSettings, createStoreOrder, expireStoreOrder
 export { listOperationalHistory } from "./operational-history.js";
 export { listLotQuotes, getLotQuote, saveLotQuote } from "./lot-quotes.js";
 export { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies,
-  recordMaultResolution, maultPolicyReasons, applyMaultCopies, requireMaultAdmin, listMaultQueue } from "./mault-intake.js";
+  recordMaultResolution, maultPolicyReasons, applyMaultCopies, requireMaultAdmin, listMaultQueue, refreshMaultPriceReferences } from "./mault-intake.js";
 export type { MaultConnection } from "./mault-intake.js";
 export { searchInventoryIntakeCandidates } from "./inventory-intake-search.js";
 import { guardStoreOrder } from "./store-checkout.js";
@@ -238,6 +239,7 @@ export const seedFiles = ["0001_demo_seed.sql", "0002_extended_demo_seed.sql"];
 
 migrationFiles.push("0063_lot_quotes.sql");
 migrationFiles.push("0064_mault_intake.sql");
+migrationFiles.push("0065_mault_price_references.sql");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(__dirname, "..");
@@ -4230,6 +4232,7 @@ export async function listStock(db: PGlite): Promise<{ summary: DbStockSummary; 
       coalesce(pc_identifier.external_id, '') as pricecharting_id,
       coalesce(pc_identifier.external_url, pce.canonical_url, '') as pricecharting_url,
       pce.loose_price_usd as pricecharting_loose_price_usd,
+      mault_reference.reference_links as mault_reference_links,
       coalesce(nullif(cie.tcgplayer_product_id, ''), substring(pc_identifier.external_id from '^tcgcsv-([0-9]+)$'), nullif(tcg_image.product_id, ''), nullif(sibling_tcg.tcgplayer_product_id, ''), '') as tcgplayer_product_id,
       coalesce(nullif(cie.tcgplayer_url, ''), nullif(sibling_tcg.tcgplayer_url, ''),
         case when coalesce(tcg_image.product_id, '') <> '' then 'https://www.tcgplayer.com/product/' || tcg_image.product_id else '' end, '') as tcgplayer_url,
@@ -4271,6 +4274,10 @@ export async function listStock(db: PGlite): Promise<{ summary: DbStockSummary; 
     join card_products p on p.id = ii.product_id
     join card_variants v on v.id = ii.variant_id
     left join current_prices cp on cp.inventory_item_id = ii.id
+    left join lateral (
+      select mc.reference_links from mault_copies mc where mc.business_id=ii.business_id and mc.inventory_item_id=ii.id
+      and mc.applied_at is not null order by mc.applied_at desc,mc.copy_id limit 1
+    ) mault_reference on true
     left join lateral (
       select ei.external_id, ei.external_url
       from external_identifiers ei
@@ -4550,6 +4557,7 @@ async function listStockInternal(db: PGlite, businessId: string, inventoryItemId
       coalesce(pc_identifier.external_id, '') as pricecharting_id,
       coalesce(pc_identifier.external_url, pce.canonical_url, '') as pricecharting_url,
       pce.loose_price_usd as pricecharting_loose_price_usd,
+      mault_reference.reference_links as mault_reference_links,
       coalesce(nullif(cie.tcgplayer_product_id, ''), substring(pc_identifier.external_id from '^tcgcsv-([0-9]+)$'), nullif(tcg_image.product_id, ''), nullif(sibling_tcg.tcgplayer_product_id, ''), '') as tcgplayer_product_id,
       coalesce(nullif(cie.tcgplayer_url, ''), nullif(sibling_tcg.tcgplayer_url, ''),
         case when coalesce(tcg_image.product_id, '') <> '' then 'https://www.tcgplayer.com/product/' || tcg_image.product_id else '' end, '') as tcgplayer_url,
@@ -4594,6 +4602,10 @@ async function listStockInternal(db: PGlite, businessId: string, inventoryItemId
     join card_products p on p.id = ii.product_id
     join card_variants v on v.id = ii.variant_id
     left join current_prices cp on cp.inventory_item_id = ii.id
+    left join lateral (
+      select mc.reference_links from mault_copies mc where mc.business_id=ii.business_id and mc.inventory_item_id=ii.id
+      and mc.applied_at is not null order by mc.applied_at desc,mc.copy_id limit 1
+    ) mault_reference on true
     left join lateral (
       select ei.external_id, ei.external_url
       from external_identifiers ei
@@ -8314,7 +8326,7 @@ function doesProductNameMatchFinish(finish: string, productName: string): boolea
 }
 
 function toStockRow(row: Record<string, unknown>): DbStockRow {
-  return {
+  const item:DbStockRow = {
     itemKind: row.item_kind === "folder" ? "folder" : "standard",
     storefrontPublished: row.storefront_published === true,
     purchaseCost: optionalNumber(row.purchase_cost) ?? null,
@@ -8384,6 +8396,7 @@ function toStockRow(row: Record<string, unknown>): DbStockRow {
       gradingCert: row.grading_cert ? String(row.grading_cert) : undefined
     }
   };
+  return guardMaultPriceReferences(item,row.mault_reference_links);
 }
 
 function toMobileInventoryEntry(row: Record<string, unknown>): MobileInventoryEntry {

@@ -9765,7 +9765,7 @@ function inventoryPriceDisplay(item: StockRow, source: InventoryPriceSource, blu
     return {
       label: "CoolStuff",
       ...value,
-      helper: "Pendiente",
+      helper: usd ? `${formatUsd(usd)} referencia` : "Sin precio CS",
       hasPrice: usd !== null && usd > 0
     };
   }

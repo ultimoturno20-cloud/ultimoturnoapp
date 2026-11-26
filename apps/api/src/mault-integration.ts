@@ -1,6 +1,6 @@
 import type { PGlite } from "@electric-sql/pglite";
 import { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies, listMaultQueue,
-  recordMaultResolution, maultPolicyReasons, applyMaultCopies, requireMaultAdmin, inventoryTransaction, type AuthenticatedUser } from "@ultimoturno/db";
+  recordMaultResolution, maultPolicyReasons, applyMaultCopies, requireMaultAdmin, inventoryTransaction, refreshMaultPriceReferences, type AuthenticatedUser } from "@ultimoturno/db";
 import { maultCopyFingerprint, normalizeMaultCopy, type MaultCopyView } from "@ultimoturno/domain";
 import { maultSource, resolveMaultImage, verifyMaultImage } from "./mault-source.js";
 
@@ -73,6 +73,7 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
             finally { invalidate(); }
           }
         }
+        try { await refreshMaultPriceReferences(db,actor,token); } finally { invalidate(); }
         return { ...staged, prepared, imported };
       } finally { await releaseMaultLease(db, actor, token); }
     },

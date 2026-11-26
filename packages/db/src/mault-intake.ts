@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { defaultMaultSyncConfig, normalizeMaultSyncConfig, normalizeMaultCopy, maultCopyFingerprint,
   maultCategoryTags, maultInventoryFinish, maultNumberKey, type MaultSyncConfig, type MaultIntakeCopy, type MaultResolvedImage, type MaultCopyView } from "@ultimoturno/domain";
-import { inventoryTransaction, addInventoryStock, listStockForBusiness, type AuthenticatedUser } from "./index.js";
+import { inventoryTransaction, addInventoryStock, listStockForBusiness, getInventoryItem, type AuthenticatedUser } from "./index.js";
+import { associateMaultPriceReferences } from "./mault-price-references.js";
 
 function fail(message: string, statusCode = 400): never { throw Object.assign(new Error(message), { statusCode }); }
 export function requireMaultAdmin(actor: AuthenticatedUser) {
@@ -72,7 +73,7 @@ export async function stageMaultPage(db: PGlite, actor: AuthenticatedUser, token
           case when mault_copies.imported_fingerprint=excluded.observed_fingerprint then 'imported' else 'review' end
           when mault_copies.status='baseline' then 'baseline' else 'pending' end,
         reasons=case when mault_copies.applied_at is not null and mault_copies.imported_fingerprint<>excluded.observed_fingerprint
-          then '["identity_changed_after_import"]'::jsonb else '[]'::jsonb end,updated_at=clock_timestamp()
+          then '["identity_changed_after_import"]'::jsonb when mault_copies.applied_at is not null then mault_copies.reasons else '[]'::jsonb end,updated_at=clock_timestamp()
       where excluded.source_updated_at>=mault_copies.source_updated_at and excluded.payload is distinct from mault_copies.payload`, [actor.businessId, JSON.stringify(data), connection.baseline_complete ? "pending" : "baseline"]);
     if (!checkpoint) return { staged: data.length, more: Boolean(connection.next_page) };
     const cycle = connection.cycle_watermark && Date.parse(connection.cycle_watermark) < Date.parse(page.nextSince) ? connection.cycle_watermark : page.nextSince;
@@ -164,14 +165,36 @@ export async function applyMaultCopies(db: PGlite, actor: AuthenticatedUser, ids
         location: existing?.location || copy.location?.name || "", tags, stockMovementReferenceType: "mault",
         stockMovementNote: "Ingreso Mault por copia" }, actor);
       if (item.variant.finish !== finish) fail("El nombre de la carta contradice su acabado; requiere revision.", 409);
+      const references=await associateMaultPriceReferences(tx,actor,copy,item);
       await tx.query(`update mault_copies set status='imported',imported_fingerprint=observed_fingerprint,
-        inventory_item_id=$3,applied_at=clock_timestamp(),reasons='[]',updated_at=clock_timestamp() where business_id=$1 and copy_id=$2`, [actor.businessId, row.copy_id, item.id]);
+        inventory_item_id=$3,applied_at=clock_timestamp(),reasons=$4::jsonb,reference_links=$5::jsonb,updated_at=clock_timestamp() where business_id=$1 and copy_id=$2`, [actor.businessId, row.copy_id, item.id,JSON.stringify(references.reasons),JSON.stringify(references.links)]);
       await tx.query(`insert into audit_log(id,business_id,actor_user_id,action,entity_type,entity_id,after_data)
         values($1,$2,$3,'mault.import','inventory_item',$4,$5::jsonb)`, [crypto.randomUUID(), actor.businessId, actor.id, item.id,
-        JSON.stringify({ sourceCopyId: row.copy_id, stamp: copy.stamp, conditionConfirmed: options.conditionConfirmed, imageVerification: asset.verifiedBy })]);
+        JSON.stringify({ sourceCopyId: row.copy_id, stamp: copy.stamp, conditionConfirmed: options.conditionConfirmed, imageVerification: asset.verifiedBy,priceReferences:references.links })]);
       imported++; receipts.push({ copyId: row.copy_id, inventoryItemId: item.id, repeated: false });
     }
     if (imported) await tx.query("update stock_read_snapshots set refreshed_at='1970-01-01',refresh_started_at=null where business_id=$1", [actor.businessId]);
     return { imported, repeated, receipts };
+  });
+}
+
+/** Retry unresolved catalog references independently of the physical-stock receipt. */
+export async function refreshMaultPriceReferences(db:PGlite,actor:AuthenticatedUser,token:string) {
+  requireMaultAdmin(actor);
+  return inventoryTransaction(db,async tx=>{
+    const connection=(await tx.query<{config:MaultSyncConfig}>("select config from mault_connections where business_id=$1 and lease_token=$2 and lease_until>clock_timestamp() for update",[actor.businessId,token])).rows[0];
+    if(!connection?.config.enabled) fail("La sincronización Mault no está activa.",409);
+    const rows=(await tx.query<CopyRow>(`select ${columns} from mault_copies where business_id=$1 and status='imported' and applied_at is not null
+      and (reference_links='{}'::jsonb or exists(select 1 from jsonb_array_elements_text(reasons) reason where reason like 'Referencia%'))
+      order by updated_at,copy_id limit 2 for update`,[actor.businessId])).rows;
+    for(const row of rows){
+      await tx.query("select id from inventory_items where business_id=$1 and id=$2 for update",[actor.businessId,row.inventory_item_id]);
+      const item=await getInventoryItem(tx,row.inventory_item_id!,actor.businessId);
+      if(!item||item.ownerUserId) continue;
+      const result=await associateMaultPriceReferences(tx,actor,row.payload,item);
+      await tx.query("update mault_copies set reference_links=$3::jsonb,reasons=$4::jsonb,updated_at=clock_timestamp() where business_id=$1 and copy_id=$2",[actor.businessId,row.copy_id,JSON.stringify(result.links),JSON.stringify(result.reasons)]);
+    }
+    if(rows.length) await tx.query("update stock_read_snapshots set refreshed_at='1970-01-01',refresh_started_at=null where business_id=$1",[actor.businessId]);
+    return rows.length;
   });
 }

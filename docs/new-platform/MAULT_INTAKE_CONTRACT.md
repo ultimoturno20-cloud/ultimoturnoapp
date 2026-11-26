@@ -75,6 +75,55 @@ un precio ARS unico para nuevas cartas solo si desea ese mismo importe para
 todas; no modifica precios existentes. No se reutiliza una cotizacion o redondeo
 historico. La configuracion inicial queda deshabilitada.
 
+### Asociacion automatica de referencias — 26/11/2026
+
+El usuario confirmo: **solo asociar referencias y conservar el precio de venta**.
+Al confirmar el ingreso se busca una impresion exacta en el catalogo existente:
+nombre, expansion, numero/denominador, idioma y acabado. Un vinculo verificado
+permite mostrar las cotizaciones existentes de PriceCharting, TCGplayer y
+CoolStuff en Inventario. No se copia ninguna a current_prices ni se ejecuta el
+reparador de precios. Las imagenes manuales, etiquetas, reservas y cantidades
+se conservan. Los vinculos humanos existentes tienen prioridad.
+
+Los IDs de Mault son evidencia adicional, no autorizan asociar un ID TCGplayer
+contradictorio con el catalogo. Las referencias ambiguas, otra edicion o un
+denominador contradictorio quedan pendientes; el stock puede ingresarse sin
+esas referencias. No se muestra un precio Normal como respaldo de Reverse ni
+se toma la cotizacion de un producto TCGplayer diferente al acreditado.
+
+La asociacion automatica se limita a EN mientras el catalogo solo acredite un
+grupo regional, sin locale exacto para otros idiomas. Estampas necesitan vinculo
+manual. No se presenta un precio ingles como si fuera el precio de una carta
+ES/PT/IT/DE/ID/JA. Los precios TCGplayer son referencias Market del proveedor,
+no cotizaciones especificas de condicion LP/MP; CoolStuff exige condicion y
+acabado exactos. La referencia PriceCharting es su valor loose/ungraded.
+
+La migracion aditiva 0065_mault_price_references.sql guarda solo direcciones
+verificadas de catalogo en la copia; no crea otra cache de precios. La lectura
+de stock sigue consultando las caches compartidas y filtra referencias que no
+acrediten la identidad vinculada. Un cambio manual de identidad invalida la
+aplicacion automatica de esa evidencia. Los items ajenos a Mault conservan su
+comportamiento previo.
+
+Cada sincronizacion reintenta hasta dos asociaciones pendientes usando el recibo
+ya confirmado, sin sumar unidades. Si el catalogo aparece mas tarde, completa el
+vinculo; si falta una cotizacion, espera que los recolectores existentes la
+actualicen. Las nuevas cartas EN vinculadas quedan incluidas en los targets del
+recolector CoolStuff. No se raspa cada proveedor por cada escaneo ni se agrega un
+cron. Una entrada sintetica tcgcsv-ID puede aportar TCGplayer y ser target CS,
+pero no se presenta como si fuera un ID o precio propio de PriceCharting.
+
+Los pendientes se muestran en la copia de Mault. Asociacion, recibo, auditoria y
+stock inicial comparten transaccion. Un fallo revierte tambien el vinculo de
+referencia. Reintentos posteriores invalidan el snapshot existente del negocio
+y la cache de memoria, sin alterar precio de venta ni movimiento de stock.
+
+QA adicional en PGlite nuevo: tres referencias vinculadas, precios dinamicos,
+precio ARS/USD conservado, reservas, ingreso de otra copia, reintento tras llegada
+del catalogo, acabado incorrecto, ID contradictorio, idioma, edicion, ambiguedad,
+vinculo manual, aislamiento y rollback con recuperacion. Chrome local verifica
+las cuatro vistas de precio en cinco anchos y conserva venta al recargar.
+
 ## Persistencia y recuperacion
 
 Migracion aditiva `0064_mault_intake.sql`: conexion por negocio y copias con
