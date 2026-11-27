@@ -109,6 +109,10 @@ export function maultCategoryTags(copy: MaultIntakeCopy, businessId: string, rul
 }
 
 export const maultNumberKey = (value: string) => value.trim().toUpperCase().split("/").map(part => part.replace(/^0+(?=\d)/, "")).join("/");
+export function maultNumbersMatch(left:string,right:string) {
+  const a=maultNumberKey(left),b=maultNumberKey(right);
+  return Boolean(a&&b&&a.split('/')[0]===b.split('/')[0]&&(!a.includes('/')||!b.includes('/')||a===b));
+}
 
 export function decideMaultIntake(copy: MaultIntakeCopy, context: MaultIntakeContext): MaultIntakeDecision {
   const fingerprint = maultCopyFingerprint(copy);

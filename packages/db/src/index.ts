@@ -4207,6 +4207,14 @@ export async function getAuditLog(db: PGlite, businessId = demoBusinessId) {
   };
 }
 
+// Apply the verified Mault subtype before LIMIT; masking the wrong winner afterwards loses valid prices.
+const maultTcgSubtypeFilter = `and (
+  coalesce(mault_reference.reference_links->>'managed','false') <> 'true'
+  or coalesce(mault_reference.reference_links->>'anchorId','') <> coalesce(pc_identifier.external_id,'')
+  or exists(select 1 from jsonb_array_elements_text(coalesce(mault_reference.reference_links->'tcgSubtypes','[]'::jsonb)) allowed
+    where allowed=trim(regexp_replace(lower(candidate_price.sub_type_name),'[^a-z0-9]+',' ','g')))
+)`;
+
 export async function listStock(db: PGlite): Promise<{ summary: DbStockSummary; items: DbStockRow[] }> {
   const result = await db.query<Record<string, unknown>>(`
     select
@@ -4337,6 +4345,7 @@ export async function listStock(db: PGlite): Promise<{ summary: DbStockSummary; 
       select *
       from tcgplayer_price_cache_entries candidate_price
       where candidate_price.tcgplayer_product_id = coalesce(nullif(cie.tcgplayer_product_id, ''), substring(pc_identifier.external_id from '^tcgcsv-([0-9]+)$'), nullif(tcg_image.product_id, ''), nullif(sibling_tcg.tcgplayer_product_id, ''))
+        ${maultTcgSubtypeFilter}
         and (lower(v.finish) not like '%cosmos%' or lower(candidate_price.sub_type_name) like '%cosmos%' or lower(candidate_price.sub_type_name) = 'holofoil')
         and (lower(v.finish) not like '%master%ball%' or lower(candidate_price.sub_type_name) like '%master%ball%' or lower(candidate_price.sub_type_name) = 'holofoil')
         and (lower(v.finish) not like '%poke%ball%' or lower(candidate_price.sub_type_name) like '%poke%ball%' or lower(candidate_price.sub_type_name) = 'holofoil')
@@ -4665,6 +4674,7 @@ async function listStockInternal(db: PGlite, businessId: string, inventoryItemId
       select *
       from tcgplayer_price_cache_entries candidate_price
       where candidate_price.tcgplayer_product_id = coalesce(nullif(cie.tcgplayer_product_id, ''), substring(pc_identifier.external_id from '^tcgcsv-([0-9]+)$'), nullif(tcg_image.product_id, ''), nullif(sibling_tcg.tcgplayer_product_id, ''))
+        ${maultTcgSubtypeFilter}
         and (lower(v.finish) not like '%cosmos%' or lower(candidate_price.sub_type_name) like '%cosmos%' or lower(candidate_price.sub_type_name) = 'holofoil')
         and (lower(v.finish) not like '%master%ball%' or lower(candidate_price.sub_type_name) like '%master%ball%' or lower(candidate_price.sub_type_name) = 'holofoil')
         and (lower(v.finish) not like '%poke%ball%' or lower(candidate_price.sub_type_name) like '%poke%ball%' or lower(candidate_price.sub_type_name) = 'holofoil')
@@ -5208,7 +5218,8 @@ export async function inventoryTransaction<T>(db: PGlite, work: (connection: PGl
   });
 }
 
-export async function addInventoryStock(db: PGlite, input: UpsertInventoryInput, actor: AuthenticatedUser): Promise<DbStockRow> {
+type InventoryWriteOptions = { preserveExistingPrice?: boolean };
+export async function addInventoryStock(db: PGlite, input: UpsertInventoryInput, actor: AuthenticatedUser, options: InventoryWriteOptions = {}): Promise<DbStockRow> {
   return inventoryTransaction(db, async (connection) => {
     if (!Number.isInteger(input.quantityOnHand) || input.quantityOnHand <= 0) throw new Error("Indica una cantidad mayor a cero.");
     if (input.itemKind === "folder") {
@@ -5245,16 +5256,17 @@ export async function addInventoryStock(db: PGlite, input: UpsertInventoryInput,
       inventoryStatus: existing?.inventoryStatus || input.inventoryStatus,
       stockMovementReferenceType: "intake",
       stockMovementNote: "Ingreso rapido de stock"
-    }, actor);
+    }, actor, { preserveExistingPrice: Boolean(existing) && options.preserveExistingPrice });
   });
 }
 
 export async function upsertInventoryItem(
   db: PGlite,
   input: UpsertInventoryInput,
-  actor: AuthenticatedUser
+  actor: AuthenticatedUser,
+  options: InventoryWriteOptions = {}
 ): Promise<DbStockRow> {
-  if (!inventoryTransactions.has(db)) return inventoryTransaction(db, (connection) => upsertInventoryItem(connection, input, actor));
+  if (!inventoryTransactions.has(db)) return inventoryTransaction(db, (connection) => upsertInventoryItem(connection, input, actor, options));
   validateInventoryInput(input);
   const sku = input.sku?.trim() || (input.itemKind === "folder" ? `FOLDER-${crypto.randomUUID()}` : buildSku(input));
   const before = await findStockBySku(db, actor.businessId, sku);
@@ -5351,7 +5363,7 @@ export async function upsertInventoryItem(
     if (input.cardTypeOverride !== undefined) {
       await db.query('update inventory_items set card_type_override = $1 where id = $2 and business_id = $3', [input.cardTypeOverride || null, itemId, actor.businessId]);
     }
-    await db.query(`
+    if (!before || !options.preserveExistingPrice) await db.query(`
       insert into current_prices (inventory_item_id, business_id, price_ars, price_usd, manual_override)
       values ($1, $2, $3, $4, true)
       on conflict (inventory_item_id) do update
@@ -5486,7 +5498,11 @@ export async function linkInventoryItemPriceCharting(
   priceChartingId: string,
   actor: AuthenticatedUser
 ): Promise<DbStockRow> {
+  if (!inventoryTransactions.has(db)) return inventoryTransaction(db, connection => linkInventoryItemPriceCharting(connection, inventoryItemId, priceChartingId, actor));
   const cleanId = priceChartingId.trim();
+  const product = (await db.query<{product_id:string}>("select product_id from inventory_items where id=$1 and business_id=$2", [inventoryItemId,actor.businessId])).rows[0];
+  if (!product) throw new Error("No se encontro el item de inventario");
+  await db.query("select id from card_products where id=$1 and business_id=$2 for update", [product.product_id,actor.businessId]);
   const before = await getInventoryItem(db, inventoryItemId, actor.businessId);
   if (!before) throw new Error("No se encontro el item de inventario");
   const entry = await getPriceChartingCacheEntry(db, cleanId);

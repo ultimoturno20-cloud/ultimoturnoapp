@@ -3,9 +3,20 @@ import { test } from "node:test";
 import { normalizeMaultCopy, decideMaultIntake, maultCopyFingerprint, maultReceiptKey, maultCategoryTags, type MaultIntakeContext, type MaultCategoryRule } from "./mault-intake.js";
 import { inventoryLanguageGroup } from "./inventory-query.js";
 import { defaultMaultSyncConfig, normalizeMaultSyncConfig } from "./mault-sync.js";
+import { maultFinishKey,maultLanguageKey,maultCardNameKey } from "./mault-price-references.js";
+import { maultNumbersMatch } from "./mault-intake.js";
 
 const raw = (extra = {}) => ({ object: "scanned_card", id: "fixture-copy", card_id: "fixture-printing", collection: { id: "collection-a" }, stamp: null, game: "pokemon", name: "Fixture", set: "QA", collector_number: "001", lang: "es", condition: "NM", finish: "foil", foil_type: "Reverse Holo (Poké Ball)", needs_review: false, ...extra });
 const context = (extra: Partial<MaultIntakeContext> = {}): MaultIntakeContext => ({ businessId: "business-a", allowedCollectionIds: ["collection-a"], phase: "incremental", baselineComplete: true, conditionPolicy: "require_confirmation", conditionConfirmed: true, match: { catalogId: "catalog-a", sourceCardId: "fixture-printing", game: "pokemon", setCode: "qa", number: "1", language: "ES", condition: "NM", finish: "pokeball" }, ...extra });
+
+test("legacy identity aliases preserve stamps, different languages and contradictory denominators",()=>{
+  assert.equal(maultFinishKey("reverse holo"),maultFinishKey("reverse"));assert.equal(maultLanguageKey("JP"),maultLanguageKey("JA"));
+  assert.notEqual(maultFinishKey("reverse holo · Prize Pack"),maultFinishKey("reverse"));
+  assert.notEqual(maultLanguageKey("ZH"),maultLanguageKey("CHS"));assert.notEqual(maultLanguageKey("ES"),maultLanguageKey("EN"));
+  assert.equal(maultNumbersMatch("001/100","1"),true);assert.equal(maultNumbersMatch("001/100","1/099"),false);
+  assert.equal(maultCardNameKey("Absol [Reverse Holo]"),maultCardNameKey("Absol"));
+  assert.notEqual(maultCardNameKey("Absol [Prize Pack]"),maultCardNameKey("Absol"));assert.notEqual(maultCardNameKey("Absol [Full Art]"),maultCardNameKey("Absol"));
+});
 
 test("Mault config defaults to no stock writes and refuses untrusted policies; Asian codes keep their group", () => {
   const defaults = defaultMaultSyncConfig();

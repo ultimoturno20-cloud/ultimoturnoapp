@@ -75,6 +75,14 @@ un precio ARS unico para nuevas cartas solo si desea ese mismo importe para
 todas; no modifica precios existentes. No se reutiliza una cotizacion o redondeo
 historico. La configuracion inicial queda deshabilitada.
 
+Revision de release del 27/11: al sumar stock Mault omite por completo la
+escritura del precio existente, preservando incluso centavos, manual_override
+y timestamp. Reutiliza aliases legacy seguros de acabado/idioma y anotaciones
+de acabado conocidas en el nombre, sin quitar estampas ni detalles desconocidos.
+Los links humanos y automaticos se serializan por producto. Los subtipos TCG
+acreditados se filtran antes del LIMIT para no ocultar una referencia valida.
+Evidencia y gates de despliegue en MAULT_PR44_RELEASE_REVIEW.md.
+
 ### Asociacion automatica de referencias — 26/11/2026
 
 El usuario confirmo: **solo asociar referencias y conservar el precio de venta**.
@@ -172,6 +180,8 @@ Worker: `node tools/mault-sync-worker.mjs` (o `--once`), con
 `ULTIMOTURNO_API_URL=https://ultimoturno.app/api` y credencial destino
 `ULTIMOTURNO_ACCESS_KEY` privada. No necesita la clave Mault, no imprime respuestas
 privadas y no reenvia credenciales por redirects.
+En remoto utiliza /api/dispatch con el path de Mault; en localhost usa la ruta
+directa. Vercel tambien reescribe /api/integrations/mault/:path* al dispatcher.
 
 UI en Admin / Configuracion. Tras aprobar y desplegar: asignar credenciales solo
 en servidor, seleccionar reglas/politicas, hacer baseline, revisar imagenes de

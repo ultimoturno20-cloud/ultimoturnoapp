@@ -9,7 +9,9 @@ process.on("SIGINT", () => stop.abort()); process.on("SIGTERM", () => stop.abort
 const once = process.argv.includes("--once");
 do {
   try {
-    const url = new URL(base.href.replace(/\/$/, "") + "/integrations/mault/run");
+    const local = ["127.0.0.1", "localhost"].includes(base.hostname);
+    const root = base.href.replace(/\/$/, "");
+    const url = new URL(local ? root + "/integrations/mault/run" : root + "/dispatch?path=" + encodeURIComponent("/integrations/mault/run"));
     const response = await fetch(url, { method: "POST", headers: { "X-UltimoTurno-Access-Key": accessKey }, redirect: "error", signal: AbortSignal.timeout(55000) });
     if (response.ok) {
       const data = await response.json();

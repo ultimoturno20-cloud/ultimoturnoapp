@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { defaultMaultSyncConfig, normalizeMaultSyncConfig, normalizeMaultCopy, maultCopyFingerprint,
-  maultCategoryTags, maultInventoryFinish, maultNumberKey, type MaultSyncConfig, type MaultIntakeCopy, type MaultResolvedImage, type MaultCopyView } from "@ultimoturno/domain";
-import { inventoryTransaction, addInventoryStock, listStockForBusiness, getInventoryItem, type AuthenticatedUser } from "./index.js";
+  maultCategoryTags, maultInventoryFinish, maultNumbersMatch, maultFinishKey, maultLanguageKey, maultCardNameKey, maultReferenceExpansion, type MaultSyncConfig, type MaultIntakeCopy, type MaultResolvedImage, type MaultCopyView } from "@ultimoturno/domain";
+import { inventoryTransaction, addInventoryStock, listStockForBusiness, getInventoryItem, type AuthenticatedUser, type DbStockRow } from "./index.js";
 import { associateMaultPriceReferences } from "./mault-price-references.js";
 
 function fail(message: string, statusCode = 400): never { throw Object.assign(new Error(message), { statusCode }); }
@@ -142,17 +142,25 @@ export async function applyMaultCopies(db: PGlite, actor: AuthenticatedUser, ids
       if (!row.resolved || row.resolved.verifiedFingerprint !== row.observed_fingerprint) reasons.push("verified_image_required");
       if (reasons.length) fail("La copia requiere revision: " + [...new Set(reasons)].join(", "), 409);
       const asset = row.resolved!;
-      const finish = maultInventoryFinish(copy);
+      const sourceFinish = maultInventoryFinish(copy);
       // Serializes all Mault writes in this business; the per-copy receipt is locked above.
       const stock = await listStockForBusiness(tx, actor.businessId);
       const same = (a: unknown, b: unknown) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-      const matches = stock.items.filter(i => !i.ownerUserId && i.itemKind !== "folder" && same(i.product.name, asset.name)
-        && same(i.product.expansion, asset.expansion) && maultNumberKey(i.product.number || "") === maultNumberKey(copy.number) && same(i.variant.language, copy.language)
-        && same(i.variant.condition, copy.condition) && same(i.variant.finish, finish)
-        && !i.variant.gradingCompany && !i.variant.grade && same(i.location, copy.location?.name));
+      const matchesSource = (i:DbStockRow) => !i.ownerUserId && i.itemKind !== "folder" && maultCardNameKey(i.product.name)===maultCardNameKey(asset.name)
+        && maultReferenceExpansion(i.product.expansion)===maultReferenceExpansion(asset.expansion) && maultNumbersMatch(i.product.number || "",copy.number) && maultLanguageKey(i.variant.language)===maultLanguageKey(copy.language)
+        && same(i.variant.condition, copy.condition) && maultFinishKey(i.variant.finish)===maultFinishKey(sourceFinish)
+        && !i.variant.gradingCompany && !i.variant.grade && same(i.location, copy.location?.name);
+      const matches = stock.items.filter(matchesSource);
       if (matches.length > 1) fail("Hay varios items existentes para esta identidad; requiere revision.", 409);
-      const existing = matches[0];
-      if (existing) await tx.query("select id from inventory_items where business_id=$1 and id=$2 for update", [actor.businessId, existing.id]);
+      let existing = matches[0];
+      if (existing) {
+        await tx.query("select id from card_products where business_id=$1 and id=$2 for update", [actor.businessId, existing.product.id]);
+        await tx.query("select id from inventory_items where business_id=$1 and id=$2 for update", [actor.businessId, existing.id]);
+        const fresh=await getInventoryItem(tx,existing.id,actor.businessId);
+        if(!fresh||!matchesSource(fresh)) fail("La ficha existente cambió durante el ingreso. Recarga y reintenta.",409);
+        existing=fresh;
+      }
+      const finish=existing?.variant.finish||sourceFinish;
       const currentPrice = existing ? (await tx.query<{ price_ars: number; price_usd: number | null }>("select price_ars,price_usd from current_prices where business_id=$1 and inventory_item_id=$2 for update", [actor.businessId, existing.id])).rows[0] : null;
       const storedImage = existing ? (await tx.query<{ image_url: string | null }>("select image_url from card_products where business_id=$1 and id=$2", [actor.businessId, existing.product.id])).rows[0]?.image_url : null;
       const price = existing ? Number(currentPrice?.price_ars || 0) : configRow.config.newItemPriceArs;
@@ -160,11 +168,11 @@ export async function applyMaultCopies(db: PGlite, actor: AuthenticatedUser, ids
       const tags = maultCategoryTags(copy, actor.businessId, configRow.config.collections.map(c => ({ businessId: actor.businessId,
         sourceKind: "collection" as const, sourceId: c.id, tags: c.tags })), existing?.tags || "").join(", ");
       const item = await addInventoryStock(tx, { name: existing?.product.name || asset.name, expansion: existing?.product.expansion || asset.expansion, number: existing?.product.number || copy.number,
-        language: copy.language, condition: copy.condition, finish, quantityOnHand: 1, priceArs: price,
+        language: existing?.variant.language||copy.language, condition: copy.condition, finish, quantityOnHand: 1, priceArs: price,
         priceUsd: currentPrice?.price_usd ?? null, imageUrl: storedImage ? undefined : asset.imageUrl,
         location: existing?.location || copy.location?.name || "", tags, stockMovementReferenceType: "mault",
-        stockMovementNote: "Ingreso Mault por copia" }, actor);
-      if (item.variant.finish !== finish) fail("El nombre de la carta contradice su acabado; requiere revision.", 409);
+        stockMovementNote: "Ingreso Mault por copia" }, actor, {preserveExistingPrice:true});
+      if (maultFinishKey(item.variant.finish) !== maultFinishKey(sourceFinish)) fail("El nombre de la carta contradice su acabado; requiere revision.", 409);
       const references=await associateMaultPriceReferences(tx,actor,copy,item);
       await tx.query(`update mault_copies set status='imported',imported_fingerprint=observed_fingerprint,
         inventory_item_id=$3,applied_at=clock_timestamp(),reasons=$4::jsonb,reference_links=$5::jsonb,updated_at=clock_timestamp() where business_id=$1 and copy_id=$2`, [actor.businessId, row.copy_id, item.id,JSON.stringify(references.reasons),JSON.stringify(references.links)]);
@@ -188,6 +196,8 @@ export async function refreshMaultPriceReferences(db:PGlite,actor:AuthenticatedU
       and (reference_links='{}'::jsonb or exists(select 1 from jsonb_array_elements_text(reasons) reason where reason like 'Referencia%'))
       order by updated_at,copy_id limit 2 for update`,[actor.businessId])).rows;
     for(const row of rows){
+      const product=(await tx.query<{product_id:string}>("select product_id from inventory_items where business_id=$1 and id=$2",[actor.businessId,row.inventory_item_id])).rows[0];
+      if(product) await tx.query("select id from card_products where business_id=$1 and id=$2 for update",[actor.businessId,product.product_id]);
       await tx.query("select id from inventory_items where business_id=$1 and id=$2 for update",[actor.businessId,row.inventory_item_id]);
       const item=await getInventoryItem(tx,row.inventory_item_id!,actor.businessId);
       if(!item||item.ownerUserId) continue;

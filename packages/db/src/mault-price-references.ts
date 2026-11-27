@@ -1,5 +1,5 @@
 import type { PGlite } from "@electric-sql/pglite";
-import { maultNumberKey, maultInventoryFinish, maultReferenceText, maultReferenceExpansion, maultReferenceIdentity, maultTcgSubtypes,
+import { maultNumberKey, maultNumbersMatch, maultInventoryFinish, maultLanguageKey, maultFinishKey, maultCardNameKey, maultReferenceText, maultReferenceExpansion, maultReferenceIdentity, maultTcgSubtypes,
   type MaultIntakeCopy, type MaultReferenceLinks } from "@ultimoturno/domain";
 import { linkInventoryItemPriceCharting, type AuthenticatedUser, type DbStockRow } from "./index.js";
 
@@ -16,6 +16,7 @@ function finishMatches(name: string, finish: string) {
   return Boolean(names[finish]?.includes(value));
 }
 export async function associateMaultPriceReferences(db:PGlite,actor:AuthenticatedUser,copy:MaultIntakeCopy,item:DbStockRow) {
+  await db.query("select id from card_products where id=$1 and business_id=$2 for update",[item.product.id,actor.businessId]);
   const links:MaultReferenceLinks={managed:true,anchorId:"",priceChartingId:"",tcgplayerProductId:"",tcgSubtypes:[],coolstuff:false,identity:maultReferenceIdentity(item)};
   const pending=(message:string)=>({links,reasons:["Referencias pendientes: "+message]});
   // Existing human links are authoritative. Only replace a previous link made by this integration.
@@ -24,9 +25,9 @@ export async function associateMaultPriceReferences(db:PGlite,actor:Authenticate
   const previous=(await db.query<{ reference_links:MaultReferenceLinks }>(`select reference_links from mault_copies where business_id=$1 and inventory_item_id=$2 and applied_at is not null order by applied_at desc limit 1`,[actor.businessId,item.id])).rows[0]?.reference_links;
   links.anchorId=current||"";
   if(current&&(!previous?.managed||previous.anchorId!==current)) return {links:{...links,managed:false,anchorId:current},reasons:[]};
-  if(copy.language!==item.variant.language.toUpperCase()||copy.condition!==item.variant.condition.toUpperCase()
-    ||maultInventoryFinish(copy)!==item.variant.finish||maultNumberKey(copy.number)!==maultNumberKey(item.product.number||"")
-    ||maultReferenceText(copy.name)!==maultReferenceText(item.product.name)) {
+  if(maultLanguageKey(copy.language)!==maultLanguageKey(item.variant.language)||copy.condition!==item.variant.condition.toUpperCase()
+    ||maultFinishKey(maultInventoryFinish(copy))!==maultFinishKey(item.variant.finish)||!maultNumbersMatch(copy.number,item.product.number||"")
+    ||maultCardNameKey(copy.name)!==maultCardNameKey(item.product.name)) {
     links.identity=""; return pending("la identidad del item fue editada después del ingreso; requiere revisión manual.");
   }
   if(copy.language!=="EN") return pending("el catálogo no acredita el idioma exacto; no se usa una cotización inglesa como si fuera local.");
@@ -36,7 +37,7 @@ export async function associateMaultPriceReferences(db:PGlite,actor:Authenticate
     where p.language_group='english' and regexp_replace(regexp_replace(p.normalized_expansion,'^pokemon ',''),'^(me|sv|swsh|sm|xy|bw) ','')=$1
     and regexp_replace(lower(split_part(p.card_number,'/',1)),'^0+(?=[0-9])','')=$2`,
     [maultReferenceExpansion(item.product.expansion),maultNumberKey(copy.number).split('/')[0].toLowerCase()])).rows
-    .filter(row=>maultReferenceText(finishName(row.product_name).name)===maultReferenceText(item.product.name)
+    .filter(row=>maultCardNameKey(finishName(row.product_name).name)===maultCardNameKey(item.product.name)
       && maultReferenceExpansion(row.expansion_name)===maultReferenceExpansion(item.product.expansion)
       && maultNumberKey(row.card_number).split('/')[0]===maultNumberKey(copy.number).split('/')[0]
       && (!row.card_number.includes('/')||!copy.number.includes('/')||maultNumberKey(row.card_number)===maultNumberKey(copy.number))
