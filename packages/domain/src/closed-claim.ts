@@ -14,3 +14,8 @@ export type ClosedClaimExport = {
   leftovers: ClosedClaimLeftover[];
   buyers: ClosedClaimBuyer[];
 };
+
+export function formatClaimLabelCard(name: string, expansionName = "", cardNumber = ""): string {
+  const number = String(cardNumber || "").trim().replace(/^#+\s*/, "");
+  return [String(name || "").trim(), String(expansionName || "").trim(), number ? "#" + number : ""].filter(Boolean).join(" - ");
+}

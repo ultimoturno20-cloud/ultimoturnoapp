@@ -17,8 +17,8 @@ precios al entero. No representa disponibilidad actual despues de otras ventas.
 
 PDF A4 con etiquetas de 60 mm de ancho y alto variable, margenes de 10 mm,
 hasta tres columnas y separacion para recortar. Imprimir al 100% / tamano real.
-Cada etiqueta contiene solamente comprador, nombres de cartas y total de ese
-comprador en el claim. Sin precios por carta, subtotales, cantidades, marca ni
+Cada etiqueta contiene comprador, nombre/expansion/numero de cada carta y total
+de ese comprador en el claim. Sin precios por carta, subtotales, cantidades, marca ni
 encabezado del claim. Incluye nombres de frees y destinatarios que solo reciben
 frees; total sin cargo cuando corresponde. Pedidos largos continuan en otra
 etiqueta con el comprador y numero de continuacion. Se conserva ARS y USD por
@@ -87,3 +87,23 @@ Validacion visual con 24 claims sinteticos a 320/390/768/1440/1788 px: barra
 cerrada menor a 85 px, sin overflow horizontal, lista completa y scroll interno,
 Enter/Espacio, foco visible, estados vacios y ambas acciones de descarga.
 Revision cruzada sin hallazgos bloqueantes. No se uso produccion para QA.
+
+## Identificacion de cartas en etiquetas
+
+Vista previa e historial comparten formatClaimLabelCard: nombre - expansion -
+#numero. Conserva ceros, barras y numeros de promos; evita duplicar el prefijo #.
+Si falta expansion o numero, omite ese dato y el separador sin inventar valores.
+Los frees agregan la expansion disponible y conservan su nombre final.
+
+El preview existente agrega cardNumber opcional a sus lineas, tomado de la
+carta original; no usa precios o nombres generados para adivinar el numero.
+El historial sigue tomando nombre/expansion/numero del snapshot de auditoria,
+aunque las cartas actuales se editen. No hay migraciones ni cambios de cierre,
+stock, cantidades, precios o importes. El PDF conserva 60 mm de ancho y ajusta
+identidades largas mediante saltos de linea, sin precios individuales.
+
+Regresiones de formato, ceros/metadata faltante, preview con identidad completa
+y snapshot posterior a ediciones aprobadas. Chrome local: vista previa e
+historial sinteticos, PDF generados/renderizados con Poppler y revisados, cinco
+anchos sin overflow, errores/reintentos/claim cambiado/doble clic y cero escrituras.
+Revision cruzada sin bloqueantes. No se uso produccion para QA.

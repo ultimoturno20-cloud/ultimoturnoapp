@@ -4,7 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createOperationalDatabase, getDefaultOperationalUser, replacePriceChartingCache, createClaimSession,
-  addPriceChartingCardsToClaim, updateClaimCard, addClaimFree, closeActiveClaim, getClosedClaimExport, listClaimsWorkspace } from "./index.js";
+  addPriceChartingCardsToClaim, updateClaimCard, addClaimFree, closeActiveClaim, getClosedClaimExport, listClaimsWorkspace, previewActiveClaimOrders } from "./index.js";
 
 test("closed exports preserve partial units, prices, frees and scopes without touching an active successor or inventory", async () => {
   const db = await createOperationalDatabase({ driver: "pglite", dataDir: await mkdtemp(path.join(tmpdir(), "ut-closed-export-")) });
@@ -24,6 +24,9 @@ test("closed exports preserve partial units, prices, frees and scopes without to
     await updateClaimCard(db, find("usd"), { quantity: 2, buyer: "Ana,", finalPriceArs: 0, finalPriceUsd: 2.34 }, actor);
     await addClaimFree(db, { buyer: "Only Free", finalName: "Premio", quantity: 1 }, actor);
     await assert.rejects(getClosedClaimExport(db, claimId, actor), /claim cerrado/);
+    const preview = await previewActiveClaimOrders(db, actor);
+    const partial = preview.buyers.flatMap(buyer => buyer.lines).find(line => line.claimCardId === find("partial"))!;
+    assert.equal(partial.expansionName, "QA"); assert.equal(partial.cardNumber, "1");
     await closeActiveClaim(db, actor, claimId);
     const successor = await createClaimSession(db, { name: "Untouched active claim" }, actor);
     const snapshot = async () => ({ workspace: await listClaimsWorkspace(db, actor.businessId),
@@ -32,7 +35,7 @@ test("closed exports preserve partial units, prices, frees and scopes without to
       sales: (await db.query("select * from sales order by id")).rows,
       audit: (await db.query("select id from audit_log order by id")).rows });
     // Post-close edits must not rewrite the advertised closure snapshot.
-    await db.query("update claim_cards set buyer='', quantity=9, final_price_ars=99999 where id=$1", [find("partial")]);
+    await db.query("update claim_cards set buyer='', quantity=9, final_price_ars=99999, expansion_name='Changed', card_number='999' where id=$1", [find("partial")]);
     await db.query("update sale_items set quantity=99, unit_price_ars=999, line_total_ars=98901 where price_currency <> 'FREE'");
     const before = await snapshot();
     const exported = await getClosedClaimExport(db, claimId, actor);
@@ -42,6 +45,7 @@ test("closed exports preserve partial units, prices, frees and scopes without to
     assert.equal(exported.leftovers[0].finalPriceArs, 1234.56);
     assert.equal(exported.leftovers[2].finalPriceUsd, 2.34);
     const ana = exported.buyers.find(buyer => buyer.buyer === "Ana")!;
+    assert.ok(ana.lines.some(line => line.name === "Export QA partial - QA - #1"));
     assert.equal(ana.units, 4); assert.equal(ana.totalArs, 5234.56); assert.equal(ana.totalUsd, 2.34);
     const free = exported.buyers.find(buyer => buyer.buyer === "Only Free")!;
     assert.equal(free.units, 1); assert.equal(free.lines[0].free, true); assert.equal(free.totalArs, 0);

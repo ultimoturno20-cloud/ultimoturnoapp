@@ -16,7 +16,7 @@ export { listOperationalHistory } from "./operational-history.js";
 export { listLotQuotes, getLotQuote, saveLotQuote } from "./lot-quotes.js";
 export { searchInventoryIntakeCandidates } from "./inventory-intake-search.js";
 import { guardStoreOrder } from "./store-checkout.js";
-import { type ClosedClaimExport, allocateClaimBuyerUnits, normalizeClaimBuyerKey } from "@ultimoturno/domain";
+import { type ClosedClaimExport, formatClaimLabelCard, allocateClaimBuyerUnits, normalizeClaimBuyerKey } from "@ultimoturno/domain";
 import { normalizeMobileIntakeQuery, type MobileIntakePage, type MobileInventoryEntry } from "@ultimoturno/domain";
 export type { MobileInventoryEntry } from "@ultimoturno/domain";
 
@@ -808,6 +808,7 @@ export type ClaimOrderPreviewLine = {
   displayName: string;
   productName: string;
   expansionName: string;
+  cardNumber?: string;
   priceChartingId: string;
   quantity: number;
   unitPriceArs: number;
@@ -6790,8 +6791,8 @@ export async function getClosedClaimExport(db: PGlite, claimId: string, actor: A
   const buyers: ClosedClaimExport["buyers"] = plan.buyers.map(buyer => ({
     buyer: buyer.buyer, units: buyer.units, totalArs: Math.round(buyer.totalArs * 100) / 100, totalUsd: Math.round(buyer.totalUsd * 100) / 100,
     lines: buyer.lines.map(line => ({ name: line.kind === "card"
-      ? line.card.productName
-      : line.free.finalName, quantity: line.quantity,
+      ? formatClaimLabelCard(line.card.productName, line.card.expansionName, line.card.cardNumber)
+      : formatClaimLabelCard(line.free.finalName, line.free.expansionName), quantity: line.quantity,
       unitPriceArs: line.unitPriceArs, unitPriceUsd: line.unitPriceUsd,
       totalArs: line.lineTotalArs, totalUsd: line.lineTotalUsd, free: line.kind === "free" }))
   }));
@@ -8716,6 +8717,7 @@ function toClaimOrderPreviewLine(line: ClaimOrderPlanLine): ClaimOrderPreviewLin
     displayName: line.displayName,
     productName: line.productName,
     expansionName: line.expansionName,
+    cardNumber: line.kind === "card" ? line.card.cardNumber : "",
     priceChartingId: line.priceChartingId,
     quantity: line.quantity,
     unitPriceArs: line.unitPriceArs,

@@ -644,6 +644,7 @@ type ClaimOrderPreview = {
       displayName: string;
       productName: string;
       expansionName: string;
+      cardNumber?: string;
       priceChartingId: string;
       quantity: number;
       unitPriceArs: number;
