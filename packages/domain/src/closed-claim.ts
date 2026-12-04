@@ -19,3 +19,5 @@ export function formatClaimLabelCard(name: string, expansionName = "", cardNumbe
   const number = String(cardNumber || "").trim().replace(/^#+\s*/, "");
   return [String(name || "").trim(), String(expansionName || "").trim(), number ? "#" + number : ""].filter(Boolean).join(" - ");
 }
+
+export type PackageLabelsDocument = { title: string; buyers: ClosedClaimBuyer[] };

@@ -1,4 +1,4 @@
-import { formatClaimLabelCard, type ClosedClaimExport } from "@ultimoturno/domain";
+import { formatClaimLabelCard, type ClosedClaimExport, type PackageLabelsDocument } from "@ultimoturno/domain";
 
 type ClaimLabelsOrderPreview = {
   claimId: string; claimName: string;
@@ -42,7 +42,7 @@ export function wrapLabelText(text: string, measure: (text: string) => number, w
   if (line.trim()) lines.push(line.trim());
   return lines.length ? lines : [""];
 }
-export function buildClaimLabelBlocks(data: ClosedClaimExport, measure: (text: string) => number): LabelBlock[] {
+export function buildClaimLabelBlocks(data: Pick<ClosedClaimExport, "buyers">, measure: (text: string) => number): LabelBlock[] {
   const blocks: LabelBlock[] = [];
   for (const buyer of data.buyers) {
     const buyerLines = wrapLabelText(buyer.buyer, measure);
@@ -84,6 +84,10 @@ export function placeClaimLabels(blocks: LabelBlock[]) {
 }
 export async function createClaimLabelsPdf(data: ClosedClaimExport): Promise<Uint8Array> {
   if (!data.buyers.length) throw new Error("Este claim no tiene compradores para generar etiquetas.");
+  return createPackageLabelsPdf({ title: "Etiquetas - " + data.claim.name, buyers: data.buyers });
+}
+export async function createPackageLabelsPdf(data: PackageLabelsDocument): Promise<Uint8Array> {
+  if (!data.buyers.length) throw new Error("No hay etiquetas para generar.");
   await document.fonts.ready;
   const canvas = document.createElement("canvas");
   const pxPerMm = 300 / 25.4;
@@ -95,7 +99,7 @@ export async function createClaimLabelsPdf(data: ClosedClaimExport): Promise<Uin
   const blocks = buildClaimLabelBlocks(data, measure);
   const { PDFDocument } = await import("pdf-lib");
   const pdf = await PDFDocument.create();
-  pdf.setTitle("Etiquetas - " + data.claim.name);
+  pdf.setTitle(data.title);
   const mm = 72 / 25.4;
   for (const { block, page: index, x, y } of placeClaimLabels(blocks)) {
     while (pdf.getPageCount() <= index) pdf.addPage([210 * mm, 297 * mm]);

@@ -99,6 +99,7 @@ import {
   searchInventoryIntakeCandidates,
   listSales,
   listSalesForActor,
+  getPendingOrderLabels,
   listOperationalHistory,
   listLotQuotes, getLotQuote, saveLotQuote,
   listResellers,
@@ -4665,6 +4666,12 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
       sendJson(response, 200, await changeOrderBoard(db, body, user));
       return;
     }
+    if (url.pathname === "/sales/pending-labels" && request.method === "GET") {
+      response.setHeader("Cache-Control", "private, no-store");
+      sendJson(response, 200, await getPendingOrderLabels(db, user));
+      return;
+    }
+
     if (url.pathname === "/sales" && request.method === "GET") {
       sendJson(response, 200, await listSalesForActor(db, user));
       return;
