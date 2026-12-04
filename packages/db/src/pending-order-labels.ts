@@ -1,5 +1,5 @@
 import type { PGlite } from "@electric-sql/pglite";
-import { formatClaimLabelCard, type PackageLabelsDocument } from "@ultimoturno/domain";
+import { formatClaimLabelCard, normalizeClaimBuyerKey, type PackageLabelsDocument } from "@ultimoturno/domain";
 import type { AuthenticatedUser } from "./index.js";
 
 // One read-only statement: all pending reservations, regardless of board/search.
@@ -26,20 +26,29 @@ export async function getPendingOrderLabels(db: PGlite, actor: AuthenticatedUser
     where s.business_id = $1 and s.sale_type = 'reservation' and s.status = 'pending'
     order by lower(s.customer_name), s.created_at, s.id, si.id
   `, [actor.businessId]);
-  const orders = new Map<string, PackageLabelsDocument["buyers"][number]>();
+  const buyers = new Map<string, PackageLabelsDocument["buyers"][number]>();
+  const seenOrders = new Set<string>();
   for (const row of result.rows) {
     const id = String(row.id);
-    const order = orders.get(id) ?? { buyer: String(row.customer_name || "Sin nombre"), units: 0,
-      totalArs: Number(row.total_ars || 0), totalUsd: Number(row.total_usd || 0), lines: [] };
+    const name = String(row.customer_name || "").trim().replace(/\s+/g, " ");
+    // Blank names cannot identify a buyer: keep those orders separate.
+    const key = name ? "buyer:" + normalizeClaimBuyerKey(name) : "order:" + id;
+    const buyer = buyers.get(key) ?? { buyer: name || "Sin nombre", units: 0, totalArs: 0, totalUsd: 0, lines: [] };
+    // The join repeats the order total for every line. Add it exactly once.
+    if (!seenOrders.has(id)) {
+      buyer.totalArs = (Math.round(buyer.totalArs * 100) + Math.round(Number(row.total_ars || 0) * 100)) / 100;
+      buyer.totalUsd = (Math.round(buyer.totalUsd * 100) + Math.round(Number(row.total_usd || 0) * 100)) / 100;
+      seenOrders.add(id);
+    }
     if (row.line_id) {
       const free = row.price_currency === "FREE";
       const name = free ? String(row.display_name || row.product_name).replace(/^FREE - /, "") : String(row.product_name);
-      order.lines.push({ name: formatClaimLabelCard(name, String(row.expansion_name || ""), String(row.card_number || "")),
+      buyer.lines.push({ name: formatClaimLabelCard(name, String(row.expansion_name || ""), String(row.card_number || "")),
         quantity: Number(row.quantity), unitPriceArs: Number(row.unit_price_ars || 0), unitPriceUsd: Number(row.unit_price_usd || 0),
         totalArs: Number(row.line_total_ars || 0), totalUsd: Number(row.line_total_usd || 0), free });
-      order.units += Number(row.quantity);
+      buyer.units += Number(row.quantity);
     }
-    orders.set(id, order);
+    buyers.set(key, buyer);
   }
-  return { title: "Etiquetas de órdenes pendientes", buyers: [...orders.values()] };
+  return { title: "Etiquetas de órdenes pendientes", buyers: [...buyers.values()] };
 }
