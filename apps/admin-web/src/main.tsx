@@ -2850,7 +2850,7 @@ function App() {
         {error ? <div className="feedback error"><span>{error}</span><button aria-label="Cerrar error" onClick={() => setError("")}><Icon name="close" /></button></div> : null}
       </div>
 
-      {recentClosedClaim && view === "orders" ? <ClosedClaimDownloads claims={[recentClosedClaim]} onDownload={downloadClosedClaim} title="Descargas del claim cerrado" /> : null}
+      {recentClosedClaim && view === "orders" ? <ClosedClaimDownloads collapsible={false} claims={[recentClosedClaim]} onDownload={downloadClosedClaim} title="Descargas del claim cerrado" /> : null}
 
       {view === "dashboard" ? (
         <Dashboard
