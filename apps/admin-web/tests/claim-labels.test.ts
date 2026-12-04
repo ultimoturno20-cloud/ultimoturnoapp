@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildClaimLabelBlocks, placeClaimLabels, wrapLabelText, claimLabelPrice } from "../src/claim-labels.js";
+import { buildClaimLabelBlocks, claimLabelsFromPreview, placeClaimLabels, wrapLabelText, claimLabelPrice } from "../src/claim-labels.js";
 import type { ClosedClaimExport } from "@ultimoturno/domain";
 
 test("A4 labels keep 60mm width, all rows, totals and continuation names inside printable pages", () => {
@@ -39,4 +39,24 @@ test("compact label contains exactly buyer, card names and buyer total", () => {
   assert.deepEqual(block.header, ["Comprador QA"]);
   assert.deepEqual(block.lines, ["Carta 1", "Carta 2", "Total: ARS $ 3.000,00"]);
   assert.ok(block.height < 30);
+});
+
+test("active label preview keeps card names, frees and exact buyer totals without modifying input", () => {
+  const preview = { claimId: "active", claimName: "Claim abierto", buyers: [{ buyer: "Ana", units: 3,
+    totalArs: 0.1 + 0.2, totalUsd: 2.34, lines: [
+      { kind: "card" as const, productName: "Pikachu", displayName: "Pikachu - ARS 999", quantity: 2,
+        unitPriceArs: 0.15, unitPriceUsd: 0, lineTotalArs: 0.3, lineTotalUsd: 0 },
+      { kind: "free" as const, productName: "", displayName: "FREE - Premio", quantity: 1,
+        unitPriceArs: 0, unitPriceUsd: 0, lineTotalArs: 0, lineTotalUsd: 0 }
+    ] }] };
+  const before = structuredClone(preview);
+  const result = claimLabelsFromPreview(preview, "active");
+  assert.equal(result.buyers[0].totalArs, 0.3);
+  assert.deepEqual(result.buyers[0].lines.map(line => line.name), ["Pikachu", "Premio"]);
+  assert.equal(result.buyers[0].lines[1].free, true);
+  assert.equal(result.buyers[0].units, 3);
+  assert.equal(result.claim.closedAt, "");
+  assert.deepEqual(preview, before);
+  assert.throws(() => claimLabelsFromPreview(preview, "other"), /claim activo cambio/);
+  assert.deepEqual(claimLabelsFromPreview({ ...preview, buyers: [] }, "active").buyers, []);
 });

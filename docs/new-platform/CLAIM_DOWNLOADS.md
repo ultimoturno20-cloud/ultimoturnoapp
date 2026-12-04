@@ -57,3 +57,20 @@ PDF final renderizado con Poppler y revisado visualmente, incluyendo caracteres
 japoneses. Revision cruzada sin hallazgos bloqueantes tras corregir snapshots y
 conservar resumen del historial. No se uso produccion para QA ni se cerro el
 claim real. Publicacion se verifica por SHA en public-status tras CI/merge.
+
+## Vista previa antes del cierre
+
+El claim activo agrega Vista previa de etiquetas junto a Exportar ordenes.
+Reutiliza GET /claims/orders/preview y el mismo generador PDF A4 de 60 mm.
+Requiere compradores y precios completos; incluye destinatarios de solo frees.
+El nombre del archivo contiene PREVIA y el aviso aclara que las asignaciones
+pueden cambiar hasta cerrar. El contenido sigue siendo solo comprador, cartas
+y total. No crea ordenes, reservas ni modifica stock/claim.
+
+Se valida el ID contra el claim elegido antes de generar; si otro operador
+cambio el claim, se informa que hay que actualizar. Un lock evita doble clic
+y bloquea el cierre local mientras genera. Fallos liberan el lock para reintentar.
+No hay cambios de backend ni endpoints nuevos. Revision cruzada sin bloqueantes.
+Chrome local con respuestas sinteticas: cinco anchos sin overflow, PDF renderizado,
+foco/movimiento reducido, estado sin compradores, carga, doble clic, error/reintento,
+claim cambiado, cero escrituras y stock/claim local intactos despues de descargar.

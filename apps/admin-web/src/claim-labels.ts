@@ -1,5 +1,22 @@
 import type { ClosedClaimExport } from "@ultimoturno/domain";
 
+type ClaimLabelsOrderPreview = {
+  claimId: string; claimName: string;
+  buyers: Array<{ buyer: string; units: number; totalArs: number; totalUsd: number;
+    lines: Array<{ kind: "card" | "free"; productName: string; displayName: string; quantity: number;
+      unitPriceArs: number; unitPriceUsd: number; lineTotalArs: number; lineTotalUsd: number }> }>;
+};
+export function claimLabelsFromPreview(preview: ClaimLabelsOrderPreview, expectedClaimId: string): ClosedClaimExport {
+  if (preview.claimId !== expectedClaimId) throw new Error("El claim activo cambio. Actualiza antes de generar las etiquetas.");
+  return { claim: { id: preview.claimId, name: preview.claimName, closedAt: "" }, leftovers: [],
+    buyers: preview.buyers.map(buyer => ({ buyer: buyer.buyer, units: buyer.units,
+      totalArs: Math.round(buyer.totalArs * 100) / 100, totalUsd: Math.round(buyer.totalUsd * 100) / 100,
+      lines: buyer.lines.map(line => ({ name: line.kind === "free" ? line.displayName.replace(/^FREE - /, "") : line.productName,
+        quantity: line.quantity, unitPriceArs: line.unitPriceArs, unitPriceUsd: line.unitPriceUsd,
+        totalArs: line.lineTotalArs, totalUsd: line.lineTotalUsd, free: line.kind === "free" }))
+    })) };
+}
+
 const labelWidth = 60;
 const labelPadding = 3;
 const maxLabelHeight = 270;
