@@ -44,7 +44,7 @@ test("compact label contains exactly buyer, card names and buyer total", () => {
 test("active label preview keeps card names, frees and exact buyer totals without modifying input", () => {
   const preview = { claimId: "active", claimName: "Claim abierto", buyers: [{ buyer: "Ana", units: 3,
     totalArs: 0.1 + 0.2, totalUsd: 2.34, lines: [
-      { kind: "card" as const, productName: "Pikachu", displayName: "Pikachu - ARS 999", quantity: 2,
+      { kind: "card" as const, productName: "Pikachu", expansionName: "Scarlet & Violet 151", cardNumber: "025/165", displayName: "Pikachu - ARS 999", quantity: 2,
         unitPriceArs: 0.15, unitPriceUsd: 0, lineTotalArs: 0.3, lineTotalUsd: 0 },
       { kind: "free" as const, productName: "", displayName: "FREE - Premio", quantity: 1,
         unitPriceArs: 0, unitPriceUsd: 0, lineTotalArs: 0, lineTotalUsd: 0 }
@@ -52,7 +52,7 @@ test("active label preview keeps card names, frees and exact buyer totals withou
   const before = structuredClone(preview);
   const result = claimLabelsFromPreview(preview, "active");
   assert.equal(result.buyers[0].totalArs, 0.3);
-  assert.deepEqual(result.buyers[0].lines.map(line => line.name), ["Pikachu", "Premio"]);
+  assert.deepEqual(result.buyers[0].lines.map(line => line.name), ["Pikachu - Scarlet & Violet 151 - #025/165", "Premio"]);
   assert.equal(result.buyers[0].lines[1].free, true);
   assert.equal(result.buyers[0].units, 3);
   assert.equal(result.claim.closedAt, "");
