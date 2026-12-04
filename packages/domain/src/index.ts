@@ -1,3 +1,4 @@
+export type { ClosedClaimExport, ClosedClaimLeftover, ClosedClaimBuyer, ClosedClaimLabelLine } from "./closed-claim.js";
 export { allocateClaimBuyerUnits, normalizeClaimBuyerKey, buildClaimBuyerRanking, claimBuyerListText, claimRaffleThresholdArs } from "./claim-buyers.js";
 export type { ClaimBuyerCard, ClaimBuyerStanding } from "./claim-buyers.js";
 export { defaultStoreCatalogQuery, normalizeStoreCatalogQuery, storeCatalogPage, storeCategories, storeCategoryLabels, storeCategoryTags, resolveStoreCategory } from "./store-catalog.js";
