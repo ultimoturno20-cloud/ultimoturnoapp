@@ -31,6 +31,9 @@ import { StoreSettingsPanel } from "./store-settings.js";
 import { storePriceChangeKey } from "./store-admin-state.js";
 import { Trophy } from "lucide-react";
 import { ClaimBuyerRanking } from "./claim-buyers.js";
+import { ClosedClaimDownloads, type ClaimDownloadAction } from "./closed-claim-downloads.js";
+import { createClaimLabelsPdf } from "./claim-labels.js";
+import type { ClosedClaimExport } from "@ultimoturno/domain";
 import { OperationalHistoryView, type OperationalHistoryHandle } from "./operational-history.js";
 import { LotQuotesView, type LotQuotesHandle } from "./lot-quotes.js";
 
@@ -1046,6 +1049,7 @@ function App() {
   const [claimCardImageSearching, setClaimCardImageSearching] = useState("");
   const [claimPriceRefreshing, setClaimPriceRefreshing] = useState(false);
   const [claimClosing, setClaimClosing] = useState(false);
+  const [recentClosedClaim, setRecentClosedClaim] = useState<ClaimsWorkspace["history"][number] | null>(null);
   const [priceChartingImageBackfillRunning, setPriceChartingImageBackfillRunning] = useState(false);
   const [priceChartingImageResumeAt, setPriceChartingImageResumeAt] = useState("");
   const [priceChartingImageLastBatch, setPriceChartingImageLastBatch] = useState<ImageBatchResult | null>(null);
@@ -2108,6 +2112,7 @@ function App() {
     setClaimClosing(true);
     const finishClose = async (result: ClaimsWorkspace) => {
       setClaims(result);
+      setRecentClosedClaim(result.history.find(claim => claim.id === claimId) ?? null);
       showMessage("Claim cerrado. Las ordenes quedaron pendientes en Ordenes.");
       setView("orders");
       try { await refreshViewData("orders"); }
@@ -2152,6 +2157,25 @@ function App() {
       showError(nextError);
     }
   }
+
+  const downloadClosedClaim: ClaimDownloadAction = async (claimId, kind) => {
+    const data = await api<ClosedClaimExport>("/claims/" + claimId + "/exports");
+    const prefix = safeFilePart(data.claim.name) + "-" + data.claim.id.slice(0, 8);
+    if (kind === "labels") {
+      const bytes = await createClaimLabelsPdf(data);
+      downloadBlob(prefix + "-etiquetas-A4.pdf", new Blob([new Uint8Array(bytes)], { type: "application/pdf" }));
+      return "PDF descargado. Imprimi en A4 al 100% / tamaño real para conservar los 6 cm.";
+    }
+    if (!data.leftovers.length) return "No quedaron cartas sobrantes en este claim.";
+    const chunks = chunkArray(data.leftovers, 30);
+    for (let index = 0; index < chunks.length; index++) {
+      const cards: ClaimCard[] = chunks[index].map(card => ({ ...card, claimId, sectionId: "", priceChartingId: "",
+        canonicalUrl: "", pcPriceUsd: null, suggestedArs: 0, finalName: "", buyer: "", tags: "", status: "ready", gridBatch: "", sortOrder: 0 }));
+      const blob = await renderClaimGridPng(cards, data.claim.name + " - Sobrantes al cierre");
+      downloadBlob(prefix + "-sobrantes-" + (index + 1) + ".png", blob);
+    }
+    return chunks.length + " imagen(es) de sobrantes descargadas, con precio unitario y cantidad.";
+  };
 
   async function generateClaimGrid() {
     try {
@@ -2809,6 +2833,8 @@ function App() {
         {error ? <div className="feedback error"><span>{error}</span><button aria-label="Cerrar error" onClick={() => setError("")}><Icon name="close" /></button></div> : null}
       </div>
 
+      {recentClosedClaim && view === "orders" ? <ClosedClaimDownloads claims={[recentClosedClaim]} onDownload={downloadClosedClaim} title="Descargas del claim cerrado" /> : null}
+
       {view === "dashboard" ? (
         <Dashboard
           summary={stock.summary}
@@ -2927,7 +2953,7 @@ function App() {
         />
       ) : null}
 
-      {view === "claims" ? <ClaimsView workspace={claims} stockItems={stock.items} priceChartingCache={priceChartingCache} blueRate={blueRate} claimImageSearching={claimImageSearching} claimCardImageSearching={claimCardImageSearching} claimPriceRefreshing={claimPriceRefreshing} claimClosing={claimClosing} onCreateClaim={(name) => void createClaim(name)} onUpdateClaimSettings={(patch) => void updateClaimSettings(patch)} onSearchPriceCharting={(search, languageGroup) => void searchPriceChartingCache(search, languageGroup)} onAddCards={(ids, sectionId, cards) => void addClaimCards(ids, sectionId, cards)} onUpdateCard={(cardId, patch) => void updateClaimCard(cardId, patch)} onDeleteCard={(cardId) => void deleteClaimCard(cardId)} onSearchCardImage={(cardId) => void searchClaimCardImage(cardId)} onCreateSection={(name) => void createClaimSection(name)} onUpdateSection={(sectionId, patch) => void updateClaimSection(sectionId, patch)} onDeleteSection={(sectionId) => void deleteClaimSection(sectionId)} onAddFree={(input) => void addClaimFree(input)} onExportClaimCsv={() => exportClaimWorkspaceCsv(claims)} onExportOrders={() => void exportClaimOrdersPreview()} onGenerateGrid={() => void generateClaimGrid()} onSearchClaimImages={() => void searchClaimImages()} onRefreshClaimPrices={() => void refreshClaimPrices()} onStartLive={() => setView("claim-live")} onCloseClaim={() => void closeClaim()} onArchiveClaim={() => void archiveClaim()} /> : null}
+      {view === "claims" ? <ClaimsView onDownloadClosedClaim={downloadClosedClaim} workspace={claims} stockItems={stock.items} priceChartingCache={priceChartingCache} blueRate={blueRate} claimImageSearching={claimImageSearching} claimCardImageSearching={claimCardImageSearching} claimPriceRefreshing={claimPriceRefreshing} claimClosing={claimClosing} onCreateClaim={(name) => void createClaim(name)} onUpdateClaimSettings={(patch) => void updateClaimSettings(patch)} onSearchPriceCharting={(search, languageGroup) => void searchPriceChartingCache(search, languageGroup)} onAddCards={(ids, sectionId, cards) => void addClaimCards(ids, sectionId, cards)} onUpdateCard={(cardId, patch) => void updateClaimCard(cardId, patch)} onDeleteCard={(cardId) => void deleteClaimCard(cardId)} onSearchCardImage={(cardId) => void searchClaimCardImage(cardId)} onCreateSection={(name) => void createClaimSection(name)} onUpdateSection={(sectionId, patch) => void updateClaimSection(sectionId, patch)} onDeleteSection={(sectionId) => void deleteClaimSection(sectionId)} onAddFree={(input) => void addClaimFree(input)} onExportClaimCsv={() => exportClaimWorkspaceCsv(claims)} onExportOrders={() => void exportClaimOrdersPreview()} onGenerateGrid={() => void generateClaimGrid()} onSearchClaimImages={() => void searchClaimImages()} onRefreshClaimPrices={() => void refreshClaimPrices()} onStartLive={() => setView("claim-live")} onCloseClaim={() => void closeClaim()} onArchiveClaim={() => void archiveClaim()} /> : null}
       {view === "claim-planner" ? <ClaimPlannerView plansData={claimPlans} stockItems={stock.items} activeClaim={claims.activeClaim} onCreatePlan={createClaimPlanDraft} onUpdatePlan={updateClaimPlanDraft} onSaveItems={saveClaimPlanItems} onRemoveItem={removeClaimPlanItem} onGenerateProposal={generateClaimPlanProposal} onPublish={publishClaimPlanDraft} onError={showError} /> : null}
       {view === "claim-live" ? <ClaimLiveView workspace={claims} blueRate={blueRate} onGoClaims={() => setView("claims")} /> : null}
       {view === "lot-quotes" && inventoryPreferenceScope ? <LotQuotesView key={inventoryPreferenceScope} ref={quotesView} request={api} scope={inventoryPreferenceScope} currentRate={blueRate.sell} /> : null}
@@ -5647,6 +5673,7 @@ function ClaimPlannerView(props: {
 }
 
 function ClaimsView(props: {
+  onDownloadClosedClaim: ClaimDownloadAction;
   workspace: ClaimsWorkspace;
   stockItems: StockRow[];
   priceChartingCache: { entries: PriceChartingCacheEntry[]; status: PriceChartingCacheStatus };
@@ -5819,6 +5846,8 @@ function ClaimsView(props: {
           )}
         </div>
       </section>
+
+      <ClosedClaimDownloads claims={props.workspace.history} onDownload={props.onDownloadClosedClaim} />
 
       <section className="claims-metrics">
         <Metric label="Cartas" value={summary.cards} helper="en mesa" />
@@ -6012,16 +6041,7 @@ function ClaimsView(props: {
               </div>
             </section>
 
-            <section className="panel claim-history-panel">
-              <h3>Historial</h3>
-              {props.workspace.history.length ? props.workspace.history.map((claim) => (
-                <div className="compact-activity-row" key={claim.id}>
-                  <strong>{claim.name}</strong>
-                  <span>{claim.cards} cartas - {claim.buyers} compradores</span>
-                  <MoneyStack ars={claim.totalArs} usd={claim.totalUsd} blueRate={props.blueRate} compact />
-                </div>
-              )) : <p className="muted">Todavia no hay claims cerrados.</p>}
-            </section>
+
           </aside>
         </div>
       ) : null}
@@ -10528,16 +10548,18 @@ async function generateClaimGridImages(workspace: ClaimsWorkspace): Promise<numb
   return chunks.length;
 }
 
-async function renderClaimGridPng(cards: ClaimCard[]): Promise<Blob> {
+async function renderClaimGridPng(cards: ClaimCard[], caption?: string): Promise<Blob> {
   const columns = 5;
   const rows = 6;
   const cardWidth = 220;
-  const cardHeight = 308;
+  const imageHeight = 308;
+  const cardHeight = imageHeight + (caption ? 126 : 0);
+  const headerHeight = caption ? 68 : 0;
   const gap = 16;
   const padding = 24;
   const canvas = document.createElement("canvas");
   canvas.width = padding * 2 + columns * cardWidth + (columns - 1) * gap;
-  canvas.height = padding * 2 + rows * cardHeight + (rows - 1) * gap;
+  canvas.height = padding * 2 + headerHeight + rows * cardHeight + (rows - 1) * gap;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("No se pudo preparar la grilla.");
 
@@ -10547,20 +10569,35 @@ async function renderClaimGridPng(cards: ClaimCard[]): Promise<Blob> {
   context.lineWidth = 6;
   context.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
 
+  if (caption) {
+    context.fillStyle = "#ffffff"; context.font = "700 22px Arial, sans-serif";
+    wrapCanvasText(context, caption, padding, padding + 20, canvas.width - padding * 2, 25, 2);
+  }
   for (let index = 0; index < columns * rows; index++) {
     const card = cards[index];
     const col = index % columns;
     const row = Math.floor(index / columns);
     const x = padding + col * (cardWidth + gap);
-    const y = padding + row * (cardHeight + gap);
+    const y = padding + headerHeight + row * (cardHeight + gap);
     context.fillStyle = "#111116";
     context.fillRect(x, y, cardWidth, cardHeight);
     if (!card) continue;
     const image = card.imageUrl ? await loadCanvasImage(canvasAssetUrls(card.imageUrl)) : null;
     if (image) {
-      drawCoverImage(context, image, x, y, cardWidth, cardHeight);
+      drawCoverImage(context, image, x, y, cardWidth, imageHeight);
     } else {
-      drawGridPlaceholder(context, card, x, y, cardWidth, cardHeight);
+      drawGridPlaceholder(context, card, x, y, cardWidth, imageHeight);
+    }
+    if (caption) {
+      context.fillStyle = "#ffffff"; context.font = "700 16px Arial, sans-serif";
+      wrapCanvasText(context, card.productName, x + 8, y + imageHeight + 21, cardWidth - 16, 18, 2);
+      context.fillStyle = "#b0b0b8"; context.font = "14px Arial, sans-serif";
+      wrapCanvasText(context, card.expansionName + (card.cardNumber ? " #" + card.cardNumber : ""), x + 8, y + imageHeight + 61, cardWidth - 16, 16, 1);
+      context.fillStyle = "#ffffff"; context.font = "700 14px Arial, sans-serif";
+      const prices = [card.finalPriceArs > 0 ? "ARS $ " + card.finalPriceArs.toLocaleString("es-AR", { maximumFractionDigits: 2 }) : "", card.finalPriceUsd > 0 ? "USD $ " + card.finalPriceUsd.toLocaleString("es-AR", { maximumFractionDigits: 2 }) : ""].filter(Boolean).join(" / ");
+      context.fillText(prices || "Sin precio", x + 8, y + imageHeight + 85, cardWidth - 16);
+      context.fillStyle = "#ff6579"; context.font = "700 16px Arial, sans-serif";
+      context.fillText("Disponibles: " + card.quantity, x + 8, y + imageHeight + 110, cardWidth - 16);
     }
   }
 
@@ -10574,8 +10611,10 @@ async function loadCanvasImage(sources: string[]): Promise<HTMLImageElement | nu
     const image = await new Promise<HTMLImageElement | null>((resolve) => {
       const candidate = new Image();
       candidate.crossOrigin = "anonymous";
-      candidate.onload = () => resolve(candidate);
-      candidate.onerror = () => resolve(null);
+      const finish = (value: HTMLImageElement | null) => { window.clearTimeout(timer); candidate.onload = null; candidate.onerror = null; resolve(value); };
+      const timer = window.setTimeout(() => finish(null), 10000);
+      candidate.onload = () => finish(candidate);
+      candidate.onerror = () => finish(null);
       candidate.src = src;
     });
     if (image) return image;
