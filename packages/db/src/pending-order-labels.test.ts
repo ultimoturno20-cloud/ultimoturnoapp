@@ -6,7 +6,7 @@ import path from "node:path";
 import { createOperationalDatabase, getDefaultOperationalUser, upsertInventoryItem, createClaimSession,
   replacePriceChartingCache, addPriceChartingCardsToClaim, addClaimFree, getPendingOrderLabels } from "./index.js";
 
-test("pending labels include all pending reservations across sources, keep separate orders and never write", async () => {
+test("pending labels include all pending reservations across sources, group buyers and never write", async () => {
   const db = await createOperationalDatabase({ driver: "pglite", dataDir: await mkdtemp(path.join(tmpdir(), "ut-pending-labels-")) });
   try {
     const actor = { ...await getDefaultOperationalUser(db), roles: ["admin"] };
@@ -45,12 +45,15 @@ test("pending labels include all pending reservations across sources, keep separ
       }
       return result;
     };
+    // A second line repeats the joined total, but must not add it twice.
+    await db.query("insert into sale_items (id,business_id,sale_id,quantity,unit_price_ars,line_total_ars,price_currency,display_name) values ($1,$2,$3,1,0,0,'FREE','Bonus')", [crypto.randomUUID(), actor.businessId, orders[0].id]);
     const before = await snapshot();
     const data = await getPendingOrderLabels(db, actor);
-    assert.equal(data.buyers.length, 135); // No page/filter/board cap.
+    assert.equal(data.buyers.length, 134); // All 135 eligible orders, grouped into 134 buyers.
     const same = data.buyers.filter(label => label.buyer === "Same buyer");
-    assert.equal(same.length, 2); assert.deepEqual(same.map(label => [label.totalArs, label.totalUsd]).sort(), [[0, 4.68], [1234.56, 0]].sort());
-    assert.ok(same.every(label => label.lines[0].name === "Pikachu - 151 - #025/165"));
+    assert.equal(same.length, 1); assert.equal(same[0].totalArs, 1234.56); assert.equal(same[0].totalUsd, 4.68);
+    assert.equal(same[0].lines.length, 3); assert.equal(same[0].units, 4);
+    assert.ok(same[0].lines.filter(line => !line.free).every(line => line.name === "Pikachu - 151 - #025/165"));
     assert.equal(data.buyers.find(label => label.buyer === "Buyer QA 7")!.lines[0].name, "Premio - Promos");
     assert.equal(data.buyers.find(label => label.buyer === "Buyer QA 8")!.lines[0].name, "QA catalog - Promos - #002");
     assert.equal(data.buyers.find(label => label.buyer === "Buyer QA 9")!.lines[0].name, "Manual line 9");
@@ -63,5 +66,22 @@ test("pending labels include all pending reservations across sources, keep separ
     assert.deepEqual(await getPendingOrderLabels(db, actor), data);
     assert.deepEqual(await snapshot(), before);
     assert.deepEqual((await getPendingOrderLabels(db, { ...actor, businessId: crypto.randomUUID() })).buyers, []);
+  } finally { await db.close(); }
+});
+
+test("buyer grouping normalizes case/spaces, sums cents exactly and keeps unidentified orders separate", async () => {
+  const db = await createOperationalDatabase({ driver: "pglite", dataDir: await mkdtemp(path.join(tmpdir(), "ut-label-buyer-group-")) });
+  try {
+    const actor = { ...await getDefaultOperationalUser(db), roles: ["admin"] };
+    for (const [name, ars, usd] of [[" Cents   QA ", 0.1, 0], ["cents qa", 0.2, 0], ["CENTS QA", 0, 0.1], ["cents  QA", 0, 0.2], ["", 100, 0], ["   ", 200, 0], ["Sin nombre", 300, 0], ["CentsQA", 9, 0]] as const) {
+      await db.query("insert into sales (id,business_id,customer_name,sale_type,status,total_ars,total_usd) values ($1,$2,$3,'reservation','pending',$4,$5)", [crypto.randomUUID(), actor.businessId, name, ars, usd]);
+    }
+    const data = await getPendingOrderLabels(db, actor);
+    assert.equal(data.buyers.length, 5);
+    const cents = data.buyers.find(buyer => buyer.buyer.toLowerCase() === "cents qa")!;
+    assert.equal(cents.totalArs, 0.3); assert.equal(cents.totalUsd, 0.3);
+    assert.deepEqual(cents.lines, []);
+    assert.deepEqual(data.buyers.filter(buyer => buyer.buyer === "Sin nombre").map(buyer => buyer.totalArs).sort((a,b) => a-b), [100,200,300]);
+    assert.equal(data.buyers.find(buyer => buyer.buyer === "CentsQA")!.totalArs, 9);
   } finally { await db.close(); }
 });

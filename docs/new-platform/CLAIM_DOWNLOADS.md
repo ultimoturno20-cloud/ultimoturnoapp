@@ -111,11 +111,11 @@ Revision cruzada sin bloqueantes. No se uso produccion para QA.
 ## Etiquetas de ordenes pendientes
 
 Ordenes ofrece Etiquetas de pendientes en tablero y lista. Genera un PDF A4
-con etiquetas de 60 mm, una por orden, para TODAS las reservas con estado
+con etiquetas de 60 mm, una por comprador, para TODAS las reservas con estado
 pending. No incluye packed/paid/delivered/cancelled ni ventas directas. No usa
-la busqueda, el tablero, filtros, seleccion ni paginacion visibles. Dos ordenes
-del mismo comprador conservan etiquetas separadas. El total es el total de la
-orden (ARS/USD), no el saldo restante tras pagos parciales. Incluye frees.
+la busqueda, el tablero, filtros, seleccion ni paginacion visibles. Las ordenes
+del mismo comprador se agrupan con todas sus lineas y la suma de sus totales
+(ARS/USD), no el saldo restante tras pagos parciales. Incluye frees.
 
 GET /sales/pending-labels requiere administrador y negocio propio; respuesta
 private,no-store. Una consulta SELECT toma ordenes/lineas actuales, sin LIMIT.
@@ -140,3 +140,26 @@ claim intactos y ningun POST desde las descargas. Se comprobo un desborde de
 pagina preexistente del tablero a 768 px (igual sin boton); no se amplifica y
 la accion nueva permanece dentro del viewport. Revision cruzada sin bloqueantes.
 No se uso produccion para QA.
+
+## Agrupacion por comprador
+
+Etiquetas de pendientes agrupa por normalizeClaimBuyerKey (mayusculas y espacios),
+conservando todas las lineas, expansion/numero y frees. No une nombres parecidos
+ni elimina acentos. Nombres vacios no identifican al comprador: esas ordenes
+permanecen separadas como Sin nombre. El encabezado conserva el primer nombre
+normalizado para mostrarlo. Una lista larga conserva las continuaciones del PDF.
+
+Cada ID de orden aporta su total una sola vez, aunque el JOIN devuelva varias
+lineas. ARS y USD se acumulan en centavos y se muestran por separado. La UI
+informa cantidad de compradores, en lugar de confundirla con cantidad de ordenes.
+No cambia las ordenes reales, reservas, pagos, stock o claim; misma consulta de
+lectura y filtro exclusivo status pending, mismo formato A4 de 60 mm.
+
+Validacion: 135 ordenes elegibles agrupadas en 134 compradores; orden con varias
+lineas sin doble total, suma exacta de centavos, mayusculas/espacios, nombres
+cercanos y vacios, scopes y snapshots operativos intactos. Chrome local: tres
+ordenes pendientes producen dos compradores, todas las cartas y total ARS/USD
+correctos, ambos modos/cinco anchos, filtros/vacio/error/reintento/doble clic,
+PDF renderizado y revisado, sin POST ni cambios de ventas/stock/claim. Revision
+cruzada sin bloqueantes. La primera corrida local se interrumpio por C: casi
+lleno; se repiten los temporales aislados en D: sin borrar datos operativos.
