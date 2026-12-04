@@ -32,7 +32,7 @@ import { storePriceChangeKey } from "./store-admin-state.js";
 import { Trophy } from "lucide-react";
 import { ClaimBuyerRanking } from "./claim-buyers.js";
 import { ClosedClaimDownloads, type ClaimDownloadAction } from "./closed-claim-downloads.js";
-import { createClaimLabelsPdf } from "./claim-labels.js";
+import { createClaimLabelsPdf, claimLabelsFromPreview } from "./claim-labels.js";
 import type { ClosedClaimExport } from "@ultimoturno/domain";
 import { OperationalHistoryView, type OperationalHistoryHandle } from "./operational-history.js";
 import { LotQuotesView, type LotQuotesHandle } from "./lot-quotes.js";
@@ -1049,6 +1049,8 @@ function App() {
   const [claimCardImageSearching, setClaimCardImageSearching] = useState("");
   const [claimPriceRefreshing, setClaimPriceRefreshing] = useState(false);
   const [claimClosing, setClaimClosing] = useState(false);
+  const [claimLabelsPreviewBusy, setClaimLabelsPreviewBusy] = useState(false);
+  const claimLabelsPreviewLock = useRef(false);
   const [recentClosedClaim, setRecentClosedClaim] = useState<ClaimsWorkspace["history"][number] | null>(null);
   const [priceChartingImageBackfillRunning, setPriceChartingImageBackfillRunning] = useState(false);
   const [priceChartingImageResumeAt, setPriceChartingImageResumeAt] = useState("");
@@ -2108,7 +2110,7 @@ function App() {
 
   async function closeClaim() {
     const claimId = claims.activeClaim?.id;
-    if (claimClosing || !claimId) return;
+    if (claimClosing || claimLabelsPreviewLock.current || !claimId) return;
     setClaimClosing(true);
     const finishClose = async (result: ClaimsWorkspace) => {
       setClaims(result);
@@ -2176,6 +2178,21 @@ function App() {
     }
     return chunks.length + " imagen(es) de sobrantes descargadas, con precio unitario y cantidad.";
   };
+
+  async function previewClaimLabels() {
+    const claimId = claims.activeClaim?.id;
+    if (!claimId || claimClosing || claimLabelsPreviewLock.current) return;
+    claimLabelsPreviewLock.current = true;
+    setClaimLabelsPreviewBusy(true);
+    try {
+      const preview = await api<ClaimOrderPreview>("/claims/orders/preview");
+      const data = claimLabelsFromPreview(preview, claimId);
+      const bytes = await createClaimLabelsPdf(data);
+      downloadBlob(safeFilePart(data.claim.name) + "-PREVIA-etiquetas-A4.pdf", new Blob([new Uint8Array(bytes)], { type: "application/pdf" }));
+      showMessage("Vista previa de etiquetas descargada. Usa las asignaciones actuales; puede cambiar hasta cerrar el claim. Imprimi al 100% / tamaño real.");
+    } catch (nextError) { showError(nextError); }
+    finally { claimLabelsPreviewLock.current = false; setClaimLabelsPreviewBusy(false); }
+  }
 
   async function generateClaimGrid() {
     try {
@@ -2953,7 +2970,7 @@ function App() {
         />
       ) : null}
 
-      {view === "claims" ? <ClaimsView onDownloadClosedClaim={downloadClosedClaim} workspace={claims} stockItems={stock.items} priceChartingCache={priceChartingCache} blueRate={blueRate} claimImageSearching={claimImageSearching} claimCardImageSearching={claimCardImageSearching} claimPriceRefreshing={claimPriceRefreshing} claimClosing={claimClosing} onCreateClaim={(name) => void createClaim(name)} onUpdateClaimSettings={(patch) => void updateClaimSettings(patch)} onSearchPriceCharting={(search, languageGroup) => void searchPriceChartingCache(search, languageGroup)} onAddCards={(ids, sectionId, cards) => void addClaimCards(ids, sectionId, cards)} onUpdateCard={(cardId, patch) => void updateClaimCard(cardId, patch)} onDeleteCard={(cardId) => void deleteClaimCard(cardId)} onSearchCardImage={(cardId) => void searchClaimCardImage(cardId)} onCreateSection={(name) => void createClaimSection(name)} onUpdateSection={(sectionId, patch) => void updateClaimSection(sectionId, patch)} onDeleteSection={(sectionId) => void deleteClaimSection(sectionId)} onAddFree={(input) => void addClaimFree(input)} onExportClaimCsv={() => exportClaimWorkspaceCsv(claims)} onExportOrders={() => void exportClaimOrdersPreview()} onGenerateGrid={() => void generateClaimGrid()} onSearchClaimImages={() => void searchClaimImages()} onRefreshClaimPrices={() => void refreshClaimPrices()} onStartLive={() => setView("claim-live")} onCloseClaim={() => void closeClaim()} onArchiveClaim={() => void archiveClaim()} /> : null}
+      {view === "claims" ? <ClaimsView claimLabelsPreviewBusy={claimLabelsPreviewBusy} onPreviewLabels={() => void previewClaimLabels()} onDownloadClosedClaim={downloadClosedClaim} workspace={claims} stockItems={stock.items} priceChartingCache={priceChartingCache} blueRate={blueRate} claimImageSearching={claimImageSearching} claimCardImageSearching={claimCardImageSearching} claimPriceRefreshing={claimPriceRefreshing} claimClosing={claimClosing} onCreateClaim={(name) => void createClaim(name)} onUpdateClaimSettings={(patch) => void updateClaimSettings(patch)} onSearchPriceCharting={(search, languageGroup) => void searchPriceChartingCache(search, languageGroup)} onAddCards={(ids, sectionId, cards) => void addClaimCards(ids, sectionId, cards)} onUpdateCard={(cardId, patch) => void updateClaimCard(cardId, patch)} onDeleteCard={(cardId) => void deleteClaimCard(cardId)} onSearchCardImage={(cardId) => void searchClaimCardImage(cardId)} onCreateSection={(name) => void createClaimSection(name)} onUpdateSection={(sectionId, patch) => void updateClaimSection(sectionId, patch)} onDeleteSection={(sectionId) => void deleteClaimSection(sectionId)} onAddFree={(input) => void addClaimFree(input)} onExportClaimCsv={() => exportClaimWorkspaceCsv(claims)} onExportOrders={() => void exportClaimOrdersPreview()} onGenerateGrid={() => void generateClaimGrid()} onSearchClaimImages={() => void searchClaimImages()} onRefreshClaimPrices={() => void refreshClaimPrices()} onStartLive={() => setView("claim-live")} onCloseClaim={() => void closeClaim()} onArchiveClaim={() => void archiveClaim()} /> : null}
       {view === "claim-planner" ? <ClaimPlannerView plansData={claimPlans} stockItems={stock.items} activeClaim={claims.activeClaim} onCreatePlan={createClaimPlanDraft} onUpdatePlan={updateClaimPlanDraft} onSaveItems={saveClaimPlanItems} onRemoveItem={removeClaimPlanItem} onGenerateProposal={generateClaimPlanProposal} onPublish={publishClaimPlanDraft} onError={showError} /> : null}
       {view === "claim-live" ? <ClaimLiveView workspace={claims} blueRate={blueRate} onGoClaims={() => setView("claims")} /> : null}
       {view === "lot-quotes" && inventoryPreferenceScope ? <LotQuotesView key={inventoryPreferenceScope} ref={quotesView} request={api} scope={inventoryPreferenceScope} currentRate={blueRate.sell} /> : null}
@@ -5673,6 +5690,8 @@ function ClaimPlannerView(props: {
 }
 
 function ClaimsView(props: {
+  claimLabelsPreviewBusy: boolean;
+  onPreviewLabels: () => void;
   onDownloadClosedClaim: ClaimDownloadAction;
   workspace: ClaimsWorkspace;
   stockItems: StockRow[];
@@ -5833,8 +5852,9 @@ function ClaimsView(props: {
               <button className="secondary-action" onClick={props.onGenerateGrid}><Icon name="image" />Grilla 5x6</button>
               <button className="secondary-action" onClick={props.onExportClaimCsv}><Icon name="download" />Exportar CSV</button>
               <button className="secondary-action" disabled={!canClose} onClick={props.onExportOrders}><Icon name="download" />Exportar ordenes</button>
+              <button className="secondary-action" type="button" disabled={!canClose || props.claimClosing || props.claimLabelsPreviewBusy} title={!canClose ? "Carga un comprador y completa sus precios para generar las etiquetas." : "Genera un PDF con las asignaciones actuales antes de cerrar el claim."} onClick={props.onPreviewLabels}><Icon name="download" />{props.claimLabelsPreviewBusy ? "Generando etiquetas..." : "Vista previa de etiquetas"}</button>
               <button className="secondary-action" type="button" onClick={() => setBuyersOpen(true)}><Trophy size={16} />Compradores y premios</button>
-              <button className="primary-action" disabled={!canClose || props.claimClosing} onClick={props.onCloseClaim}><Icon name="close" />{props.claimClosing ? "Cerrando..." : "Cerrar claim"}</button>
+              <button className="primary-action" disabled={!canClose || props.claimClosing || props.claimLabelsPreviewBusy} onClick={props.onCloseClaim}><Icon name="close" />{props.claimClosing ? "Cerrando..." : "Cerrar claim"}</button>
               <button className="secondary-action danger-action" onClick={props.onArchiveClaim}><Icon name="close" />Cancelar claim</button>
               {summary.missingPrices ? <span className="quality-warning">{summary.missingPrices} con comprador sin precio</span> : null}
             </>
