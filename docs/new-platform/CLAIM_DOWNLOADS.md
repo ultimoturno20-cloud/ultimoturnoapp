@@ -74,3 +74,16 @@ No hay cambios de backend ni endpoints nuevos. Revision cruzada sin bloqueantes.
 Chrome local con respuestas sinteticas: cinco anchos sin overflow, PDF renderizado,
 foco/movimiento reducido, estado sin compradores, carga, doble clic, error/reintento,
 claim cambiado, cero escrituras y stock/claim local intactos despues de descargar.
+
+## Historial compacto
+
+El historial se muestra cerrado por defecto mediante details/summary nativos,
+con titulo, contador y Ver historial/Ocultar. No desplaza la mesa con todos los
+claims al ingresar. Al abrir, la lista tiene scroll propio (hasta 420 px / 55vh)
+y conserva todos los claims, importes, descargas y mensajes. No recorta datos.
+El panel de descargas inmediatamente despues de cerrar sigue abierto; solo el
+historial usa el plegado. Sin cambios de API, cierres, stock o generacion PDF.
+Validacion visual con 24 claims sinteticos a 320/390/768/1440/1788 px: barra
+cerrada menor a 85 px, sin overflow horizontal, lista completa y scroll interno,
+Enter/Espacio, foco visible, estados vacios y ambas acciones de descarga.
+Revision cruzada sin hallazgos bloqueantes. No se uso produccion para QA.
