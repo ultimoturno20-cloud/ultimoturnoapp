@@ -31,6 +31,8 @@ import { StoreSettingsPanel } from "./store-settings.js";
 import { storePriceChangeKey } from "./store-admin-state.js";
 import { Trophy } from "lucide-react";
 import { ClaimBuyerRanking } from "./claim-buyers.js";
+import { PendingOrderLabelsButton } from "./pending-order-labels.js";
+import type { PackageLabelsDocument } from "@ultimoturno/domain";
 import { ClosedClaimDownloads, type ClaimDownloadAction } from "./closed-claim-downloads.js";
 import { createClaimLabelsPdf, claimLabelsFromPreview } from "./claim-labels.js";
 import type { ClosedClaimExport } from "@ultimoturno/domain";
@@ -4944,6 +4946,7 @@ function OrdersView(props: Parameters<typeof OrdersListView>[0]) {
   return <section className="view trello-orders operational-orders">
     <header className="panel trello-toolbar">
       <div className="operational-heading"><h2>Ordenes</h2><span>{selectedBoard?.name || "Tablero"} · {orders.length}/{allOrders.length} visibles</span></div>
+      <PendingOrderLabelsButton load={() => api<PackageLabelsDocument>("/sales/pending-labels")} />
       <WorkspaceToolbar label="Controles de ordenes" search={<label className="operational-search"><Icon name="search" /><input aria-label="Buscar ordenes" placeholder="Comprador, carta o nota" value={query} onChange={e=>setQuery(e.target.value)}/></label>} actions={<>
         <OrderViewPicker value={operationalView} onChange={view=>patchPreferences({ view })} />
         <label>Orden<select aria-label="Ordenar ordenes" value={orderSort} onChange={e=>setOrderSort(e.target.value as OrderSort)}><option value="current">Orden del tablero</option><option value="money_desc">Mayor importe</option><option value="money_asc">Menor importe</option><option value="units_desc">Mas cartas</option><option value="units_asc">Menos cartas</option></select></label>
@@ -5127,6 +5130,7 @@ function OrdersListView({ preferenceScope, sales, claims, stockItems, blueRate, 
     <section className="view orders-layout operational-order-list">
       <div className="panel orders-header-panel">
         <div className="operational-heading"><h2>Ordenes</h2><span>{visibleOrders.length}/{orders.length} {showingDelivered ? "entregas" : "ordenes"}</span></div>
+        <PendingOrderLabelsButton load={() => api<PackageLabelsDocument>("/sales/pending-labels")} />
         <WorkspaceToolbar label="Controles de ordenes en lista" search={<label className="operational-search"><Icon name="search" /><input aria-label="Buscar ordenes" value={orderSearch} onChange={event=>setOrderSearch(event.target.value)} placeholder="Comprador, carta o nota" /></label>} actions={<>
           <OrderViewPicker value={operationalView} onChange={view=>patchPreferences({ view, filter: "all" })} />
           <label>Orden<select aria-label="Ordenar ordenes" value={orderSort} onChange={event=>setOrderSort(event.target.value as OrderSort)}><option value="current">Orden actual</option><option value="money_desc">Mayor importe</option><option value="money_asc">Menor importe</option><option value="units_desc">Mas cartas</option><option value="units_asc">Menos cartas</option></select></label>

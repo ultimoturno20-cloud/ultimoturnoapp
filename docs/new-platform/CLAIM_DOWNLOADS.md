@@ -107,3 +107,36 @@ y snapshot posterior a ediciones aprobadas. Chrome local: vista previa e
 historial sinteticos, PDF generados/renderizados con Poppler y revisados, cinco
 anchos sin overflow, errores/reintentos/claim cambiado/doble clic y cero escrituras.
 Revision cruzada sin bloqueantes. No se uso produccion para QA.
+
+## Etiquetas de ordenes pendientes
+
+Ordenes ofrece Etiquetas de pendientes en tablero y lista. Genera un PDF A4
+con etiquetas de 60 mm, una por orden, para TODAS las reservas con estado
+pending. No incluye packed/paid/delivered/cancelled ni ventas directas. No usa
+la busqueda, el tablero, filtros, seleccion ni paginacion visibles. Dos ordenes
+del mismo comprador conservan etiquetas separadas. El total es el total de la
+orden (ARS/USD), no el saldo restante tras pagos parciales. Incluye frees.
+
+GET /sales/pending-labels requiere administrador y negocio propio; respuesta
+private,no-store. Una consulta SELECT toma ordenes/lineas actuales, sin LIMIT.
+No invoca expiracion de pedidos web, inicializa tableros ni modifica reservas,
+stock, ventas o claims. La identidad usa inventario del negocio; referencias de
+claim y catalogo exactas respaldan lineas sin inventario. Datos ausentes se
+omiten sin inventar expansion/numero. El PDF reutiliza createPackageLabelsPdf;
+las descargas previas de claims conservan su wrapper y comportamiento.
+
+Boton con carga, bloqueo doble clic y mensajes vacio/error/reintento; consulta
+fresca cada vez. PDF ordenes-pendientes-etiquetas-A4.pdf, imprimir 100% / tamano
+real. Fuente: estado actual de ordenes, a diferencia del historial de claims
+que conserva su snapshot de cierre.
+
+Validacion: 140 ordenes sinteticas, 135 elegibles sin truncar, matriz de estados,
+roles/negocio, compradores repetidos, pagos parciales, ARS/USD, frees, identidad
+sin inventario y snapshot operativo antes/despues identico. Chrome con API y
+PGlite nuevos: ambos modos a 320/390/768/1440/1788 px, boton contenido, busqueda
+sin resultados no recorta exportacion, 401/403/no-store, vacio/error/reintento,
+doble clic produce un GET, PDF renderizado con Poppler y revisado, ventas/stock/
+claim intactos y ningun POST desde las descargas. Se comprobo un desborde de
+pagina preexistente del tablero a 768 px (igual sin boton); no se amplifica y
+la accion nueva permanece dentro del viewport. Revision cruzada sin bloqueantes.
+No se uso produccion para QA.
