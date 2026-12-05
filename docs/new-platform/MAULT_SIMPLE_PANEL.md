@@ -19,6 +19,10 @@ Contrato primero; implementacion dependiente en PR posterior.
   precios actuales. Sin coincidencia unica o sin precio existente, queda bloqueada.
   El historico se puede verificar sin autorizar su ingreso.
 - POST /integrations/mault/sample/apply: mismos campos y confirmNotCounted=true.
+  Tambien exige expected: copyId, fingerprint de la identidad mostrada e
+  inventoryItemId por cada linea de la vista previa. Un cambio de identidad
+  fuente o de item coincidente rechaza el lote, incluso si otro lector ya lo
+  registro; se compara fuente antes de stage e identidad/item bajo locks.
   Confirma que las copias seleccionadas aun no estan contabilizadas, incluido el
   historico. Maximo tres, autoImport debe estar apagado y se exige lectura inicial
   completa. Se revalida identidad/imagen/precio bajo los locks existentes; solo

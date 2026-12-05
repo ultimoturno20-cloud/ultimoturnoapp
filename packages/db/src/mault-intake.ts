@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { defaultMaultSyncConfig, normalizeMaultSyncConfig, normalizeMaultCopy, maultCopyFingerprint,
-  maultCategoryTags, maultInventoryFinish, maultNumbersMatch, maultFinishKey, maultLanguageKey, maultCardNameKey, maultReferenceExpansion, type MaultSyncConfig, type MaultIntakeCopy, type MaultResolvedImage, type MaultCopyView } from "@ultimoturno/domain";
+  maultCategoryTags, maultInventoryFinish, maultNumbersMatch, maultFinishKey, maultLanguageKey, maultCardNameKey, maultReferenceExpansion, type MaultSyncConfig, type MaultIntakeCopy, type MaultResolvedImage, type MaultCopyView, type MaultSamplePreview } from "@ultimoturno/domain";
 import { inventoryTransaction, addInventoryStock, listStockForBusiness, getInventoryItem, type AuthenticatedUser, type DbStockRow } from "./index.js";
 import { associateMaultPriceReferences } from "./mault-price-references.js";
 
@@ -119,12 +119,55 @@ export function maultPolicyReasons(copy: MaultIntakeCopy, config: MaultSyncConfi
   if (!config.acceptRecordedCondition && !conditionConfirmed) reasons.push("condition_confirmation_required");
   return reasons;
 }
-export async function applyMaultCopies(db: PGlite, actor: AuthenticatedUser, ids: string[], options: { confirmHistory: boolean; conditionConfirmed: boolean; leaseToken?: string }) {
+function matchesMaultStock(copy: MaultIntakeCopy, asset: Pick<MaultResolvedImage, "name" | "expansion">, i: DbStockRow) {
+  const same = (a: unknown, b: unknown) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+  return !i.ownerUserId && i.itemKind !== "folder" && maultCardNameKey(i.product.name) === maultCardNameKey(asset.name)
+    && maultReferenceExpansion(i.product.expansion) === maultReferenceExpansion(asset.expansion) && maultNumbersMatch(i.product.number || "", copy.number)
+    && maultLanguageKey(i.variant.language) === maultLanguageKey(copy.language) && same(i.variant.condition, copy.condition)
+    && maultFinishKey(i.variant.finish) === maultFinishKey(maultInventoryFinish(copy))
+    && !i.variant.gradingCompany && !i.variant.grade && same(i.location, copy.location?.name);
+}
+
+export async function previewMaultSample(db: PGlite, actor: AuthenticatedUser, ids: string[], conditionConfirmed: boolean): Promise<MaultSamplePreview> {
   requireMaultAdmin(actor);
+  if (!ids.length || ids.length > 3 || new Set(ids).size !== ids.length) fail("Selecciona entre una y tres copias distintas.");
+  const { config, baseline_complete } = await getMaultConnection(db, actor);
+  if (config.autoImport) fail("Apaga la importacion automatica antes de probar la muestra.", 409);
+  if (!baseline_complete) fail("Completa Leer todo Mault antes de probar la muestra.", 409);
+  const rows = await listMaultCopies(db, actor, { ids });
+  if (rows.copies.length !== ids.length) fail("Una copia no pertenece al negocio.", 404);
+  const stock = await listStockForBusiness(db, actor.businessId);
+  const prices = (await db.query<{inventory_item_id: string; price_ars: number | null; price_usd: number | null}>(
+    "select inventory_item_id,price_ars,price_usd from current_prices where business_id=$1", [actor.businessId])).rows;
+  const quantities = new Map<string, number>();
+  const lines = rows.copies.map(row => {
+    const reasons = maultPolicyReasons(row.copy, config, conditionConfirmed);
+    if (row.appliedAt) reasons.push("Esta copia ya fue ingresada; no se volvera a sumar.");
+    if (!row.resolved || row.resolved.verifiedFingerprint !== maultCopyFingerprint(row.copy)) reasons.push("Falta verificar la imagen de esta copia.");
+    const matches = row.copy.finish ? stock.items.filter(i => matchesMaultStock(row.copy, row.resolved || {
+      name: row.copy.name, expansion: row.copy.setName || row.copy.setCode }, i)) : [];
+    const item = matches.length === 1 ? matches[0] : null;
+    if (!item) reasons.push(matches.length > 1 ? "Hay varias coincidencias en inventario; revisa la identidad." : "No hay una coincidencia unica en inventario. La muestra no crea cartas ni precios nuevos.");
+    const price = item ? prices.find(p => p.inventory_item_id === item.id) : null;
+    if (item && !Number(price?.price_ars)) reasons.push("La carta no tiene precio ARS existente; la muestra no asigna precios.");
+    const before = item ? quantities.get(item.id) ?? item.quantityOnHand : null;
+    const after = before !== null ? before + (reasons.length ? 0 : 1) : null;
+    if (item && after !== null) quantities.set(item.id, after);
+    return { copy: row, inventoryItemId: item?.id || null, quantityBefore: before, quantityAfter: after,
+      priceArs: price?.price_ars == null ? null : Number(price.price_ars), priceUsd: price?.price_usd == null ? null : Number(price.price_usd), reasons: [...new Set(reasons)] };
+  });
+  return { lines, canApply: lines.every(line => !line.reasons.length) };
+}
+
+export async function applyMaultCopies(db: PGlite, actor: AuthenticatedUser, ids: string[], options: { confirmHistory: boolean; conditionConfirmed: boolean; leaseToken?: string; existingOnly?: boolean; expected?: Array<{copyId:string;fingerprint:string;inventoryItemId:string}> }) {
+  requireMaultAdmin(actor);
+  if (options.existingOnly && (!ids.length || ids.length > 3 || new Set(ids).size !== ids.length)) fail("Selecciona entre una y tres copias distintas.");
+  if (options.existingOnly && (!options.expected || options.expected.length !== ids.length || ids.some(id => options.expected!.filter(e => e.copyId === id).length !== 1))) fail("Vuelve a revisar la muestra antes de confirmarla.");
   await listMaultCopies(db, actor, { ids });
   return inventoryTransaction(db, async tx => {
     const configRow = (await tx.query<MaultConnection & { lease_token: string | null; lease_until: string | null }>("select * from mault_connections where business_id=$1 for update", [actor.businessId])).rows[0];
     if (!configRow?.config.enabled) fail("La conexion Mault esta deshabilitada.", 409);
+    if (options.existingOnly && configRow.config.autoImport) fail("Apaga la importacion automatica antes de probar la muestra.", 409);
     if (options.leaseToken && (configRow.lease_token !== options.leaseToken || !configRow.lease_until || Date.parse(configRow.lease_until) <= Date.now())) fail("La sincronizacion vencio. Reintenta.", 409);
     const rows = (await tx.query<CopyRow>(`select ${columns} from mault_copies where business_id=$1 and copy_id=any($2::text[]) order by copy_id for update`, [actor.businessId, ids])).rows;
     if (rows.length !== new Set(ids).size) fail("Una copia Mault no pertenece al negocio.", 404);
@@ -132,6 +175,8 @@ export async function applyMaultCopies(db: PGlite, actor: AuthenticatedUser, ids
     const receipts = [];
     for (const row of rows) {
       const copy = row.payload;
+      const expected = options.expected?.find(e => e.copyId === row.copy_id);
+      if (options.existingOnly && (expected?.fingerprint !== row.observed_fingerprint || (row.applied_at && expected?.inventoryItemId !== row.inventory_item_id))) fail("La identidad cambio desde la vista previa. Vuelve a revisar la muestra.", 409);
       if (row.applied_at) {
         if (row.imported_fingerprint !== row.observed_fingerprint) fail("Una copia ingresada cambio de identidad; requiere revision.", 409);
         repeated++; receipts.push({ copyId: row.copy_id, inventoryItemId: row.inventory_item_id, repeated: true }); continue;
@@ -145,14 +190,12 @@ export async function applyMaultCopies(db: PGlite, actor: AuthenticatedUser, ids
       const sourceFinish = maultInventoryFinish(copy);
       // Serializes all Mault writes in this business; the per-copy receipt is locked above.
       const stock = await listStockForBusiness(tx, actor.businessId);
-      const same = (a: unknown, b: unknown) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-      const matchesSource = (i:DbStockRow) => !i.ownerUserId && i.itemKind !== "folder" && maultCardNameKey(i.product.name)===maultCardNameKey(asset.name)
-        && maultReferenceExpansion(i.product.expansion)===maultReferenceExpansion(asset.expansion) && maultNumbersMatch(i.product.number || "",copy.number) && maultLanguageKey(i.variant.language)===maultLanguageKey(copy.language)
-        && same(i.variant.condition, copy.condition) && maultFinishKey(i.variant.finish)===maultFinishKey(sourceFinish)
-        && !i.variant.gradingCompany && !i.variant.grade && same(i.location, copy.location?.name);
+      const matchesSource = (i: DbStockRow) => matchesMaultStock(copy, asset, i);
       const matches = stock.items.filter(matchesSource);
       if (matches.length > 1) fail("Hay varios items existentes para esta identidad; requiere revision.", 409);
       let existing = matches[0];
+      if (options.existingOnly && !existing) fail("La muestra solo suma copias a cartas existentes; no crea precios nuevos.", 409);
+      if (options.existingOnly && existing.id !== expected?.inventoryItemId) fail("La coincidencia cambio desde la vista previa. Vuelve a revisar la muestra.", 409);
       if (existing) {
         await tx.query("select id from card_products where business_id=$1 and id=$2 for update", [actor.businessId, existing.product.id]);
         await tx.query("select id from inventory_items where business_id=$1 and id=$2 for update", [actor.businessId, existing.id]);
@@ -173,6 +216,7 @@ export async function applyMaultCopies(db: PGlite, actor: AuthenticatedUser, ids
         location: existing?.location || copy.location?.name || "", tags, stockMovementReferenceType: "mault",
         stockMovementNote: "Ingreso Mault por copia" }, actor, {preserveExistingPrice:true});
       if (maultFinishKey(item.variant.finish) !== maultFinishKey(sourceFinish)) fail("El nombre de la carta contradice su acabado; requiere revision.", 409);
+      if (options.existingOnly && item.id !== existing?.id) fail("La coincidencia de inventario cambio; revisa la muestra.", 409);
       const references=await associateMaultPriceReferences(tx,actor,copy,item);
       await tx.query(`update mault_copies set status='imported',imported_fingerprint=observed_fingerprint,
         inventory_item_id=$3,applied_at=clock_timestamp(),reasons=$4::jsonb,reference_links=$5::jsonb,updated_at=clock_timestamp() where business_id=$1 and copy_id=$2`, [actor.businessId, row.copy_id, item.id,JSON.stringify(references.reasons),JSON.stringify(references.links)]);

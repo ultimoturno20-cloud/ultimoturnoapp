@@ -17,7 +17,7 @@ export { getStoreSettings, saveStoreSettings, createStoreOrder, expireStoreOrder
 export { listOperationalHistory } from "./operational-history.js";
 export { listLotQuotes, getLotQuote, saveLotQuote } from "./lot-quotes.js";
 export { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies,
-  recordMaultResolution, maultPolicyReasons, applyMaultCopies, requireMaultAdmin, listMaultQueue, refreshMaultPriceReferences } from "./mault-intake.js";
+  recordMaultResolution, maultPolicyReasons, applyMaultCopies, previewMaultSample, requireMaultAdmin, listMaultQueue, refreshMaultPriceReferences } from "./mault-intake.js";
 export type { MaultConnection } from "./mault-intake.js";
 export { searchInventoryIntakeCandidates } from "./inventory-intake-search.js";
 import { guardStoreOrder } from "./store-checkout.js";
