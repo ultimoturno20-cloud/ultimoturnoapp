@@ -1,5 +1,32 @@
 # PR #44 — revision para release, 27/11/2026
 
+## Actualizacion de integracion — 05/12/2026
+
+El usuario autoriza actualizar PR #44 y publicar con importacion desactivada,
+sin modificar stock ni precios actuales. Integracion en worktree propio,
+rama codex/mault-release-update, mediante merge de origin/main 3e1f489 sobre
+el head previo e23356f, sin reescribir historia ni editar el worktree anterior.
+El merge conserva las descargas de sobrantes, historial compacto y etiquetas.
+
+Se agrega una regresion con credencial sintetica presente: status y preview
+mantienen enabled=false, autoImport=false, colecciones vacias y baseline pendiente;
+run es rechazado sin consultar al proveedor, sin copias ni cambios en las filas
+de inventory_items/current_prices (incluidos cantidades y centavos).
+Chrome local con respuestas sinteticas: 320/390/768/1440/1788, formulario,
+controles desactivados, sin desbordes, vacio/error/reintento, teclado y movimiento
+reducido; ninguna escritura. La cobertura previa de imagenes sigue documentada
+abajo; esta verificacion nueva corresponde al estado de release desactivado.
+
+La evidencia operativa del PR/issue del 01/12 reemplaza el bloqueo Vercel de
+noviembre: aislamiento y retiro de previews completados con autorizacion.
+La consulta local de control del 05/12 vuelve a dar HTTP403; no se alteran
+variables ni despliegues manualmente. El release usa GitHub/main y comprueba
+el SHA publicado por public-status, estaticos y rechazo privado sin autenticar.
+No se inicia worker, lectura/baseline, importacion historica, reset ni reparador
+de precios. Las migraciones 0064/0065 solo agregan estructuras de Mault.
+CI, revision final y SHA efectivamente desplegado se registran en el PR.
+Las secciones de noviembre inferiores son evidencia historica.
+
 Base de la revision independiente: `7cbeb98`, contra main `f0c3d1e`.
 Issue #43; sin OP. El usuario solicita revisar y desplegar conservando todo el
 inventario. La integracion y la carga automatica son pasos distintos.

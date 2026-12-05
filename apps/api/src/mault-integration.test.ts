@@ -9,6 +9,32 @@ import { createOperationalDatabase, getDefaultOperationalUser, listStockForBusin
 import { maultService } from "./mault-integration.js";
 import { maultFixtureConfig, maultFixtureCopy, maultFixtureProvider } from "./mault-test-fixtures.js";
 
+test("Mault release stays disabled with credentials present and leaves stock and prices untouched", async t => {
+  const db = await createOperationalDatabase({ driver: "pglite", dataDir: await mkdtemp(path.join(tmpdir(), "ut-mault-disabled-")) });
+  t.after(() => db.close());
+  const actor = { ...await getDefaultOperationalUser(db), roles: ["admin"] };
+  await addInventoryStock(db, { name: "Disabled release QA", expansion: "QA", number: "007", language: "EN", condition: "NM", finish: "normal", quantityOnHand: 7, priceArs: 1250.50, priceUsd: 2.75 }, actor);
+  const snapshot = async () => JSON.stringify(await Promise.all([
+    db.query("select * from inventory_items order by id"), db.query("select * from current_prices order by inventory_item_id"),
+  ]));
+  const before = await snapshot();
+  let requests = 0;
+  const service = maultService(db, actor, { baseUrl: "https://mault.test/api", apiKey: "mv_fixture_only" }, {
+    fetcher: (async () => { requests++; throw new Error("Unexpected provider request"); }) as typeof fetch,
+  });
+  const status = await service.status();
+  assert.equal(status.configured, true);
+  assert.equal(status.config.enabled, false);
+  assert.equal(status.config.autoImport, false);
+  assert.deepEqual(status.config.collections, []);
+  assert.equal(status.baselineComplete, false);
+  await service.preview({});
+  await assert.rejects(service.run(), /deshabilitada/);
+  assert.equal(requests, 0);
+  assert.equal(await snapshot(), before);
+  assert.equal((await db.query("select copy_id from mault_copies")).rows.length, 0);
+});
+
 test("automatic Mault ingestion preserves six collection tags, languages/images, receipts and source corrections", async t => {
   const db = await createOperationalDatabase({ driver: "pglite", dataDir: await mkdtemp(path.join(tmpdir(), "ut-mault-api-")) });
   t.after(() => db.close());
