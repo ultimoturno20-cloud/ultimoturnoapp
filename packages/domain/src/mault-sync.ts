@@ -38,3 +38,16 @@ export type MaultCopyView = {
   copyId: string; status: string; copy: MaultIntakeCopy; resolved: MaultResolvedImage | null;
   reasons: string[]; inventoryItemId: string | null; appliedAt: string | null;
 };
+
+/** Read-only intake flow: writes Mault checkpoints, never inventory or prices. */
+export type MaultReadPageResult = { staged: number; more: boolean; imported: 0 };
+export type MaultSampleLine = {
+  copy: MaultCopyView;
+  inventoryItemId: string | null;
+  quantityBefore: number | null;
+  quantityAfter: number | null;
+  priceArs: number | null;
+  priceUsd: number | null;
+  reasons: string[];
+};
+export type MaultSamplePreview = { lines: MaultSampleLine[]; canApply: boolean };
