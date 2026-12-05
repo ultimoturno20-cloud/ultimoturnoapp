@@ -1,3 +1,4 @@
+export { getPendingOrderLabels } from "./pending-order-labels.js";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +21,7 @@ export { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultL
 export type { MaultConnection } from "./mault-intake.js";
 export { searchInventoryIntakeCandidates } from "./inventory-intake-search.js";
 import { guardStoreOrder } from "./store-checkout.js";
-import { allocateClaimBuyerUnits, normalizeClaimBuyerKey } from "@ultimoturno/domain";
+import { type ClosedClaimExport, formatClaimLabelCard, allocateClaimBuyerUnits, normalizeClaimBuyerKey } from "@ultimoturno/domain";
 import { normalizeMobileIntakeQuery, type MobileIntakePage, type MobileInventoryEntry } from "@ultimoturno/domain";
 export type { MobileInventoryEntry } from "@ultimoturno/domain";
 
@@ -814,6 +815,7 @@ export type ClaimOrderPreviewLine = {
   displayName: string;
   productName: string;
   expansionName: string;
+  cardNumber?: string;
   priceChartingId: string;
   quantity: number;
   unitPriceArs: number;
@@ -6790,6 +6792,48 @@ export async function listClaimsWorkspace(db: PGlite, businessId = demoBusinessI
   };
 }
 
+// Read-only export: never expires orders, synchronizes stock, or alters a claim.
+export async function getClosedClaimExport(db: PGlite, claimId: string, actor: AuthenticatedUser): Promise<ClosedClaimExport> {
+  if (!actor.roles?.includes("admin")) throw Object.assign(new Error("Se requiere rol administrador."), { statusCode: 403 });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(claimId)) {
+    throw Object.assign(new Error("El claim elegido no es valido."), { statusCode: 400 });
+  }
+  const result = await db.query<Record<string, unknown>>(
+    "select * from claim_sessions where id = $1 and business_id = $2 and status = 'closed'", [claimId, actor.businessId]);
+  if (!result.rows[0]) throw Object.assign(new Error("No se encontro el claim cerrado."), { statusCode: 404 });
+  const claim = toClaimSession(result.rows[0]);
+  // Closing already stores a complete immutable workspace in the audit record.
+  // Pending orders and even old card rows can be edited later: neither is a closure snapshot.
+  const audit = await db.query<{ before_data: ClaimsWorkspace | string }>(
+    "select before_data from audit_log where business_id = $1 and action = 'claim.close' and entity_type = 'claim' and entity_id = $2 order by created_at limit 1",
+    [actor.businessId, claimId]);
+  const raw = audit.rows[0]?.before_data;
+  const snapshot: ClaimsWorkspace | undefined = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!snapshot || snapshot.activeClaim?.id !== claimId || !Array.isArray(snapshot.cards) || !Array.isArray(snapshot.frees)) {
+    throw Object.assign(new Error("Este claim no conserva el detalle del cierre para generar las descargas."), { statusCode: 409 });
+  }
+  const cards = snapshot.cards;
+  const currentImages = new Map((await listClaimCards(db, claimId, actor.businessId)).map(card => [card.id, card.imageUrl]));
+  const leftovers = cards.filter(card => card.status !== "ignored").flatMap(card => {
+    const assigned = allocateClaimBuyerUnits(card.buyer, card.quantity).reduce((sum, item) => sum + item.quantity, 0);
+    const quantity = Math.max(0, card.quantity - assigned);
+    return quantity ? [{ id: card.id, productName: card.productName, expansionName: card.expansionName,
+      cardNumber: card.cardNumber, imageUrl: card.imageUrl || currentImages.get(card.id) || "", quantity,
+      finalPriceArs: card.finalPriceArs, finalPriceUsd: card.finalPriceUsd }] : [];
+  });
+  const plan = buildClaimOrderPlan(snapshot);
+  const buyers: ClosedClaimExport["buyers"] = plan.buyers.map(buyer => ({
+    buyer: buyer.buyer, units: buyer.units, totalArs: Math.round(buyer.totalArs * 100) / 100, totalUsd: Math.round(buyer.totalUsd * 100) / 100,
+    lines: buyer.lines.map(line => ({ name: line.kind === "card"
+      ? formatClaimLabelCard(line.card.productName, line.card.expansionName, line.card.cardNumber)
+      : formatClaimLabelCard(line.free.finalName, line.free.expansionName), quantity: line.quantity,
+      unitPriceArs: line.unitPriceArs, unitPriceUsd: line.unitPriceUsd,
+      totalArs: line.lineTotalArs, totalUsd: line.lineTotalUsd, free: line.kind === "free" }))
+  }));
+  return { claim: { id: claim.id, name: snapshot.activeClaim.name, closedAt: claim.closedAt || "" }, leftovers,
+    buyers: buyers.sort((a, b) => a.buyer.localeCompare(b.buyer, "es")) };
+}
+
 export async function createClaimSession(db: PGlite, input: ClaimCreateInput, actor: AuthenticatedUser): Promise<ClaimsWorkspace> {
   const existing = await db.query<{ id: string }>("select id from claim_sessions where business_id = $1 and status = 'open' limit 1", [actor.businessId]);
   if (existing.rows[0]) throw new Error("Ya hay un claim activo. Cerralo o resetealo antes de crear otro.");
@@ -8708,6 +8752,7 @@ function toClaimOrderPreviewLine(line: ClaimOrderPlanLine): ClaimOrderPreviewLin
     displayName: line.displayName,
     productName: line.productName,
     expansionName: line.expansionName,
+    cardNumber: line.kind === "card" ? line.card.cardNumber : "",
     priceChartingId: line.priceChartingId,
     quantity: line.quantity,
     unitPriceArs: line.unitPriceArs,

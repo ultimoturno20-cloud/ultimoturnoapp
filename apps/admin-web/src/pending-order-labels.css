@@ -1,0 +1,1 @@
+.pending-order-labels-action{display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:fit-content;max-width:min(100%,calc(100vw - 32px));min-width:0;margin-block:8px}.pending-order-labels-action button{white-space:normal;min-height:44px;max-width:100%}.pending-order-labels-action>span{font-size:12px;line-height:1.4;max-width:320px;overflow-wrap:anywhere}

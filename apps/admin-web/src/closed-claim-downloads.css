@@ -1,0 +1,25 @@
+.closed-claim-downloads{margin:16px 0;min-width:0}
+.closed-claim-description{font-size:13px;color:var(--muted,#aaa);line-height:1.5}
+.closed-claim-downloads article{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding:10px 0;border-top:1px solid #333}
+.closed-claim-downloads article>div:first-child{min-width:0;overflow-wrap:anywhere}
+.closed-claim-downloads strong,.closed-claim-downloads small{display:block}
+.closed-claim-downloads small{font-size:12px;margin-top:4px}
+.closed-claim-actions{display:flex;flex-wrap:wrap;gap:8px}
+.closed-claim-actions button{white-space:normal;min-height:44px}
+.closed-claim-downloads.is-collapsible{padding:0}
+.closed-claim-downloads summary{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:12px 16px;cursor:pointer;list-style:none}
+.closed-claim-downloads summary::-webkit-details-marker{display:none}
+.closed-claim-downloads summary:focus-visible{outline:2px solid #ff6579;outline-offset:3px;border-radius:10px}
+.closed-claim-summary-title{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+.closed-claim-summary-title h3{margin:0;font-size:14px}
+.closed-claim-count{padding:2px 7px;border-radius:12px;background:#ffffff12;font-size:12px;color:var(--muted,#aaa)}
+.closed-claim-disclosure{display:flex;align-items:center;gap:10px;flex-shrink:0;font-size:12px;color:var(--muted,#aaa)}
+.closed-claim-chevron{display:inline-block;width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg)}
+.closed-claim-downloads .when-open{display:none}
+.closed-claim-downloads details[open] .when-open{display:inline}
+.closed-claim-downloads details[open] .when-closed{display:none}
+.closed-claim-downloads details[open] .closed-claim-chevron{transform:rotate(225deg)}
+.closed-claim-content{padding:0 16px 12px}
+.is-collapsible .closed-claim-list{max-height:min(55vh,420px);overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.closed-claim-list:focus-visible{outline:2px solid #ff6579;outline-offset:2px}
+@media(max-width:480px){.closed-claim-actions{width:100%}.closed-claim-actions button{flex:1 1 130px}}

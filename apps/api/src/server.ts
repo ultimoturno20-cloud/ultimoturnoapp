@@ -87,6 +87,7 @@ import {
   listPurchases,
   listClaimPlans,
   listClaimsWorkspace,
+  getClosedClaimExport,
   listCardIndex,
   listCoolstuffPriceTargets,
   listMobileInventoryEntries,
@@ -99,6 +100,7 @@ import {
   searchInventoryIntakeCandidates,
   listSales,
   listSalesForActor,
+  getPendingOrderLabels,
   listOperationalHistory,
   listLotQuotes, getLotQuote, saveLotQuote,
   listResellers,
@@ -4682,6 +4684,12 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
       sendJson(response, 200, await changeOrderBoard(db, body, user));
       return;
     }
+    if (url.pathname === "/sales/pending-labels" && request.method === "GET") {
+      response.setHeader("Cache-Control", "private, no-store");
+      sendJson(response, 200, await getPendingOrderLabels(db, user));
+      return;
+    }
+
     if (url.pathname === "/sales" && request.method === "GET") {
       sendJson(response, 200, await listSalesForActor(db, user));
       return;
@@ -4845,6 +4853,12 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
     if (url.pathname.match(/^\/claim-plans\/[^/]+\/publish$/) && request.method === "POST") {
       const planId = decodeURIComponent(url.pathname.split("/")[2]);
       sendJson(response, 200, await publishClaimPlan(db, planId, user));
+      return;
+    }
+
+    if (/^\/claims\/[^/]+\/exports$/.test(url.pathname) && request.method === "GET") {
+      response.setHeader("Cache-Control", "private, no-store");
+      sendJson(response, 200, await getClosedClaimExport(db, url.pathname.split("/")[2], user));
       return;
     }
 
