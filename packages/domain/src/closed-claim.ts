@@ -5,6 +5,7 @@ export type ClosedClaimLeftover = {
 export type ClosedClaimLabelLine = {
   name: string; quantity: number; unitPriceArs: number; unitPriceUsd: number;
   totalArs: number; totalUsd: number; free: boolean;
+  identityKey?: string;
 };
 export type ClosedClaimBuyer = {
   buyer: string; units: number; totalArs: number; totalUsd: number; lines: ClosedClaimLabelLine[];
@@ -20,4 +21,4 @@ export function formatClaimLabelCard(name: string, expansionName = "", cardNumbe
   return [String(name || "").trim(), String(expansionName || "").trim(), number ? "#" + number : ""].filter(Boolean).join(" - ");
 }
 
-export type PackageLabelsDocument = { title: string; buyers: ClosedClaimBuyer[] };
+export type PackageLabelsDocument = { title: string; buyers: ClosedClaimBuyer[]; consolidateCards?: boolean };

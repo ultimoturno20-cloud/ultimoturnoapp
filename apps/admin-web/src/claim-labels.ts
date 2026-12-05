@@ -42,7 +42,7 @@ export function wrapLabelText(text: string, measure: (text: string) => number, w
   if (line.trim()) lines.push(line.trim());
   return lines.length ? lines : [""];
 }
-export function buildClaimLabelBlocks(data: Pick<ClosedClaimExport, "buyers">, measure: (text: string) => number): LabelBlock[] {
+export function buildClaimLabelBlocks(data: Pick<PackageLabelsDocument, "buyers" | "consolidateCards">, measure: (text: string) => number): LabelBlock[] {
   const blocks: LabelBlock[] = [];
   for (const buyer of data.buyers) {
     const buyerLines = wrapLabelText(buyer.buyer, measure);
@@ -50,7 +50,17 @@ export function buildClaimLabelBlocks(data: Pick<ClosedClaimExport, "buyers">, m
     const heading = buyerLines.slice(0, 5);
     const groups: string[][] = [];
     if (buyerLines.length > 5) groups.push(buyerLines.slice(5));
-    for (const line of buyer.lines) groups.push(wrapLabelText(line.name, measure));
+    const cardRows = new Map<string, { name: string; quantity: number }>();
+    for (const [index, line] of buyer.lines.entries()) {
+      const key = data.consolidateCards && line.identityKey ? JSON.stringify([line.identityKey, line.name]) : "line:" + index;
+      const row = cardRows.get(key);
+      if (row) row.quantity += line.quantity;
+      else cardRows.set(key, { name: line.name, quantity: line.quantity });
+    }
+    for (const row of cardRows.values()) {
+      const suffix = data.consolidateCards && row.quantity > 1 ? " x" + row.quantity : "";
+      groups.push(wrapLabelText(row.name + suffix, measure));
+    }
     groups.push(wrapLabelText("Total: " + (buyer.totalArs || buyer.totalUsd ? claimLabelPrice(buyer.totalArs, buyer.totalUsd) : "Sin cargo"), measure));
     const headerRows = heading;
     const headerHeight = labelPadding * 2 + headerRows.length * lineHeight + 2 + lineHeight;

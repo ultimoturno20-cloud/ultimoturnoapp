@@ -163,3 +163,30 @@ correctos, ambos modos/cinco anchos, filtros/vacio/error/reintento/doble clic,
 PDF renderizado y revisado, sin POST ni cambios de ventas/stock/claim. Revision
 cruzada sin bloqueantes. La primera corrida local se interrumpio por C: casi
 lleno; se repiten los temporales aislados en D: sin borrar datos operativos.
+
+## Cartas repetidas y cantidades
+
+En etiquetas de pendientes, cartas con la misma identidad aparecen una vez con
+la cantidad sumada (x3 cuando hay tres copias). Tambien muestra xN para una sola
+linea con varias unidades; omite x1. Conserva las etiquetas agrupadas por comprador
+y su total previo, sin volver a sumar importes ni modificar las ordenes.
+
+El endpoint agrega identityKey por linea y consolidateCards en el documento.
+La identidad incluye nombre, expansion y numero por separado (tupla JSON), junto
+con atributos de variante cuando estan completos. Expansiones, numeros, idiomas,
+acabados o grados distintos no se combinan. Cuando falta metadata completa, usa
+una fuente exacta de inventario/catalogo/claim; sin esa evidencia, mantiene la
+linea separada. No se identifica una carta solo por su texto impreso.
+
+La API conserva todas las lineas originales, cantidades e importes unitarios;
+solo el constructor del PDF agrupa filas y suma cantidades. El flag se activa
+unicamente para pendientes, de modo que preview/historial de claims conservan su
+formato anterior. Cambios aditivos de contrato, sin migraciones ni escrituras.
+
+Regresiones: 1+2 copias -> x3, expansion/numero/variante distintos separados,
+fuentes desconocidas no se mezclan, una linea de tres copias, totales y arrays
+originales intactos. Chrome local verifica el PDF real con x3, otra expansion y
+otro numero separados; tablero/lista, cinco anchos, filtros/errores/reintentos,
+doble clic, permisos y ventas/stock/claim intactos. PDF A4 de 60 mm renderizado
+con Poppler y revisado visualmente. Revision cruzada sin bloqueantes. Temporales
+de QA aislados en D: por el espacio limitado de C:. Sin QA sobre produccion.
