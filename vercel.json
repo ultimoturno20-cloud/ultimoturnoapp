@@ -50,6 +50,7 @@
     { "source": "/manifest.webmanifest", "destination": "/admin/manifest.webmanifest", "permanent": true }
   ],
   "rewrites": [
+    { "source": "/api/integrations/mault/:path*", "destination": "/api/dispatch?path=/integrations/mault/:path*" },
     { "source": "/api/store-admin/:path*", "destination": "/api/dispatch?path=/store-admin/:path*" },
     { "source": "/api/store/:path*", "destination": "/api/dispatch?path=/store/:path*" },
     { "source": "/pricecharting-images/:path*", "destination": "/api/dispatch?path=/pricecharting-images/:path*" },

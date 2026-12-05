@@ -3,6 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
+import { guardMaultPriceReferences } from "./mault-price-references.js";
 import { createRequire } from "node:module";
 import type { PGlite } from "@electric-sql/pglite";
 import { parse } from "csv-parse/sync";
@@ -15,6 +16,9 @@ export { listStoreCatalog, setStorefrontPublication } from "./storefront.js";
 export { getStoreSettings, saveStoreSettings, createStoreOrder, expireStoreOrders } from "./store-checkout.js";
 export { listOperationalHistory } from "./operational-history.js";
 export { listLotQuotes, getLotQuote, saveLotQuote } from "./lot-quotes.js";
+export { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies,
+  recordMaultResolution, maultPolicyReasons, applyMaultCopies, requireMaultAdmin, listMaultQueue, refreshMaultPriceReferences } from "./mault-intake.js";
+export type { MaultConnection } from "./mault-intake.js";
 export { searchInventoryIntakeCandidates } from "./inventory-intake-search.js";
 import { guardStoreOrder } from "./store-checkout.js";
 import { type ClosedClaimExport, formatClaimLabelCard, allocateClaimBuyerUnits, normalizeClaimBuyerKey } from "@ultimoturno/domain";
@@ -235,6 +239,8 @@ export const migrationFiles = ["0001_initial_stock_readonly.sql", "0002_operatio
 export const seedFiles = ["0001_demo_seed.sql", "0002_extended_demo_seed.sql"];
 
 migrationFiles.push("0063_lot_quotes.sql");
+migrationFiles.push("0064_mault_intake.sql");
+migrationFiles.push("0065_mault_price_references.sql");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(__dirname, "..");
@@ -4203,6 +4209,14 @@ export async function getAuditLog(db: PGlite, businessId = demoBusinessId) {
   };
 }
 
+// Apply the verified Mault subtype before LIMIT; masking the wrong winner afterwards loses valid prices.
+const maultTcgSubtypeFilter = `and (
+  coalesce(mault_reference.reference_links->>'managed','false') <> 'true'
+  or coalesce(mault_reference.reference_links->>'anchorId','') <> coalesce(pc_identifier.external_id,'')
+  or exists(select 1 from jsonb_array_elements_text(coalesce(mault_reference.reference_links->'tcgSubtypes','[]'::jsonb)) allowed
+    where allowed=trim(regexp_replace(lower(candidate_price.sub_type_name),'[^a-z0-9]+',' ','g')))
+)`;
+
 export async function listStock(db: PGlite): Promise<{ summary: DbStockSummary; items: DbStockRow[] }> {
   const result = await db.query<Record<string, unknown>>(`
     select
@@ -4228,6 +4242,7 @@ export async function listStock(db: PGlite): Promise<{ summary: DbStockSummary; 
       coalesce(pc_identifier.external_id, '') as pricecharting_id,
       coalesce(pc_identifier.external_url, pce.canonical_url, '') as pricecharting_url,
       pce.loose_price_usd as pricecharting_loose_price_usd,
+      mault_reference.reference_links as mault_reference_links,
       coalesce(nullif(cie.tcgplayer_product_id, ''), substring(pc_identifier.external_id from '^tcgcsv-([0-9]+)$'), nullif(tcg_image.product_id, ''), nullif(sibling_tcg.tcgplayer_product_id, ''), '') as tcgplayer_product_id,
       coalesce(nullif(cie.tcgplayer_url, ''), nullif(sibling_tcg.tcgplayer_url, ''),
         case when coalesce(tcg_image.product_id, '') <> '' then 'https://www.tcgplayer.com/product/' || tcg_image.product_id else '' end, '') as tcgplayer_url,
@@ -4269,6 +4284,10 @@ export async function listStock(db: PGlite): Promise<{ summary: DbStockSummary; 
     join card_products p on p.id = ii.product_id
     join card_variants v on v.id = ii.variant_id
     left join current_prices cp on cp.inventory_item_id = ii.id
+    left join lateral (
+      select mc.reference_links from mault_copies mc where mc.business_id=ii.business_id and mc.inventory_item_id=ii.id
+      and mc.applied_at is not null order by mc.applied_at desc,mc.copy_id limit 1
+    ) mault_reference on true
     left join lateral (
       select ei.external_id, ei.external_url
       from external_identifiers ei
@@ -4328,6 +4347,7 @@ export async function listStock(db: PGlite): Promise<{ summary: DbStockSummary; 
       select *
       from tcgplayer_price_cache_entries candidate_price
       where candidate_price.tcgplayer_product_id = coalesce(nullif(cie.tcgplayer_product_id, ''), substring(pc_identifier.external_id from '^tcgcsv-([0-9]+)$'), nullif(tcg_image.product_id, ''), nullif(sibling_tcg.tcgplayer_product_id, ''))
+        ${maultTcgSubtypeFilter}
         and (lower(v.finish) not like '%cosmos%' or lower(candidate_price.sub_type_name) like '%cosmos%' or lower(candidate_price.sub_type_name) = 'holofoil')
         and (lower(v.finish) not like '%master%ball%' or lower(candidate_price.sub_type_name) like '%master%ball%' or lower(candidate_price.sub_type_name) = 'holofoil')
         and (lower(v.finish) not like '%poke%ball%' or lower(candidate_price.sub_type_name) like '%poke%ball%' or lower(candidate_price.sub_type_name) = 'holofoil')
@@ -4548,6 +4568,7 @@ async function listStockInternal(db: PGlite, businessId: string, inventoryItemId
       coalesce(pc_identifier.external_id, '') as pricecharting_id,
       coalesce(pc_identifier.external_url, pce.canonical_url, '') as pricecharting_url,
       pce.loose_price_usd as pricecharting_loose_price_usd,
+      mault_reference.reference_links as mault_reference_links,
       coalesce(nullif(cie.tcgplayer_product_id, ''), substring(pc_identifier.external_id from '^tcgcsv-([0-9]+)$'), nullif(tcg_image.product_id, ''), nullif(sibling_tcg.tcgplayer_product_id, ''), '') as tcgplayer_product_id,
       coalesce(nullif(cie.tcgplayer_url, ''), nullif(sibling_tcg.tcgplayer_url, ''),
         case when coalesce(tcg_image.product_id, '') <> '' then 'https://www.tcgplayer.com/product/' || tcg_image.product_id else '' end, '') as tcgplayer_url,
@@ -4592,6 +4613,10 @@ async function listStockInternal(db: PGlite, businessId: string, inventoryItemId
     join card_products p on p.id = ii.product_id
     join card_variants v on v.id = ii.variant_id
     left join current_prices cp on cp.inventory_item_id = ii.id
+    left join lateral (
+      select mc.reference_links from mault_copies mc where mc.business_id=ii.business_id and mc.inventory_item_id=ii.id
+      and mc.applied_at is not null order by mc.applied_at desc,mc.copy_id limit 1
+    ) mault_reference on true
     left join lateral (
       select ei.external_id, ei.external_url
       from external_identifiers ei
@@ -4651,6 +4676,7 @@ async function listStockInternal(db: PGlite, businessId: string, inventoryItemId
       select *
       from tcgplayer_price_cache_entries candidate_price
       where candidate_price.tcgplayer_product_id = coalesce(nullif(cie.tcgplayer_product_id, ''), substring(pc_identifier.external_id from '^tcgcsv-([0-9]+)$'), nullif(tcg_image.product_id, ''), nullif(sibling_tcg.tcgplayer_product_id, ''))
+        ${maultTcgSubtypeFilter}
         and (lower(v.finish) not like '%cosmos%' or lower(candidate_price.sub_type_name) like '%cosmos%' or lower(candidate_price.sub_type_name) = 'holofoil')
         and (lower(v.finish) not like '%master%ball%' or lower(candidate_price.sub_type_name) like '%master%ball%' or lower(candidate_price.sub_type_name) = 'holofoil')
         and (lower(v.finish) not like '%poke%ball%' or lower(candidate_price.sub_type_name) like '%poke%ball%' or lower(candidate_price.sub_type_name) = 'holofoil')
@@ -5194,7 +5220,8 @@ export async function inventoryTransaction<T>(db: PGlite, work: (connection: PGl
   });
 }
 
-export async function addInventoryStock(db: PGlite, input: UpsertInventoryInput, actor: AuthenticatedUser): Promise<DbStockRow> {
+type InventoryWriteOptions = { preserveExistingPrice?: boolean };
+export async function addInventoryStock(db: PGlite, input: UpsertInventoryInput, actor: AuthenticatedUser, options: InventoryWriteOptions = {}): Promise<DbStockRow> {
   return inventoryTransaction(db, async (connection) => {
     if (!Number.isInteger(input.quantityOnHand) || input.quantityOnHand <= 0) throw new Error("Indica una cantidad mayor a cero.");
     if (input.itemKind === "folder") {
@@ -5213,7 +5240,7 @@ export async function addInventoryStock(db: PGlite, input: UpsertInventoryInput,
       && (!input.location || same(item.location, input.location));
     const existing = stock.items.find((item) => identityMatches(item) && item.ownerUserId === ownerUserId);
     const template = existing || stock.items.find(identityMatches);
-    const existingNotes = existing ? await connection.query<{ notes: string }>("select notes from card_products where id = $1 and business_id = $2", [existing.product.id, actor.businessId]) : null;
+    const existingNotes = existing ? await connection.query<{ notes: string; image_url: string | null }>("select notes, image_url from card_products where id = $1 and business_id = $2", [existing.product.id, actor.businessId]) : null;
     return upsertInventoryItem(connection, {
       ...input,
       ownerUserId,
@@ -5226,20 +5253,22 @@ export async function addInventoryStock(db: PGlite, input: UpsertInventoryInput,
       location: input.location || existing?.location,
       intakeBatch: input.intakeBatch || existing?.intakeBatch,
       tags: input.tags || existing?.tags,
+      imageUrl: input.imageUrl === undefined ? existingNotes?.rows[0]?.image_url ?? undefined : input.imageUrl,
       notes: input.notes || existingNotes?.rows[0]?.notes || "",
       inventoryStatus: existing?.inventoryStatus || input.inventoryStatus,
       stockMovementReferenceType: "intake",
       stockMovementNote: "Ingreso rapido de stock"
-    }, actor);
+    }, actor, { preserveExistingPrice: Boolean(existing) && options.preserveExistingPrice });
   });
 }
 
 export async function upsertInventoryItem(
   db: PGlite,
   input: UpsertInventoryInput,
-  actor: AuthenticatedUser
+  actor: AuthenticatedUser,
+  options: InventoryWriteOptions = {}
 ): Promise<DbStockRow> {
-  if (!inventoryTransactions.has(db)) return inventoryTransaction(db, (connection) => upsertInventoryItem(connection, input, actor));
+  if (!inventoryTransactions.has(db)) return inventoryTransaction(db, (connection) => upsertInventoryItem(connection, input, actor, options));
   validateInventoryInput(input);
   const sku = input.sku?.trim() || (input.itemKind === "folder" ? `FOLDER-${crypto.randomUUID()}` : buildSku(input));
   const before = await findStockBySku(db, actor.businessId, sku);
@@ -5336,7 +5365,7 @@ export async function upsertInventoryItem(
     if (input.cardTypeOverride !== undefined) {
       await db.query('update inventory_items set card_type_override = $1 where id = $2 and business_id = $3', [input.cardTypeOverride || null, itemId, actor.businessId]);
     }
-    await db.query(`
+    if (!before || !options.preserveExistingPrice) await db.query(`
       insert into current_prices (inventory_item_id, business_id, price_ars, price_usd, manual_override)
       values ($1, $2, $3, $4, true)
       on conflict (inventory_item_id) do update
@@ -5471,7 +5500,11 @@ export async function linkInventoryItemPriceCharting(
   priceChartingId: string,
   actor: AuthenticatedUser
 ): Promise<DbStockRow> {
+  if (!inventoryTransactions.has(db)) return inventoryTransaction(db, connection => linkInventoryItemPriceCharting(connection, inventoryItemId, priceChartingId, actor));
   const cleanId = priceChartingId.trim();
+  const product = (await db.query<{product_id:string}>("select product_id from inventory_items where id=$1 and business_id=$2", [inventoryItemId,actor.businessId])).rows[0];
+  if (!product) throw new Error("No se encontro el item de inventario");
+  await db.query("select id from card_products where id=$1 and business_id=$2 for update", [product.product_id,actor.businessId]);
   const before = await getInventoryItem(db, inventoryItemId, actor.businessId);
   if (!before) throw new Error("No se encontro el item de inventario");
   const entry = await getPriceChartingCacheEntry(db, cleanId);
@@ -8353,7 +8386,7 @@ function doesProductNameMatchFinish(finish: string, productName: string): boolea
 }
 
 function toStockRow(row: Record<string, unknown>): DbStockRow {
-  return {
+  const item:DbStockRow = {
     itemKind: row.item_kind === "folder" ? "folder" : "standard",
     storefrontPublished: row.storefront_published === true,
     purchaseCost: optionalNumber(row.purchase_cost) ?? null,
@@ -8423,6 +8456,7 @@ function toStockRow(row: Record<string, unknown>): DbStockRow {
       gradingCert: row.grading_cert ? String(row.grading_cert) : undefined
     }
   };
+  return guardMaultPriceReferences(item,row.mault_reference_links);
 }
 
 function toMobileInventoryEntry(row: Record<string, unknown>): MobileInventoryEntry {
