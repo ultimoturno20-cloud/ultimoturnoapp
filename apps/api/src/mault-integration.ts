@@ -1,6 +1,6 @@
 import type { PGlite } from "@electric-sql/pglite";
 import { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies, listMaultQueue,
-  recordMaultResolution, maultPolicyReasons, applyMaultCopies, requireMaultAdmin, inventoryTransaction, refreshMaultPriceReferences, type AuthenticatedUser } from "@ultimoturno/db";
+  recordMaultResolution, maultPolicyReasons, applyMaultCopies, previewMaultSample, requireMaultAdmin, inventoryTransaction, refreshMaultPriceReferences, type AuthenticatedUser } from "@ultimoturno/db";
 import { maultCopyFingerprint, normalizeMaultCopy, type MaultCopyView } from "@ultimoturno/domain";
 import { maultSource, resolveMaultImage, verifyMaultImage } from "./mault-source.js";
 
@@ -10,6 +10,19 @@ const object = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return fail("Solicitud Mault invalida.");
   return value as Record<string, unknown>;
 };
+function sampleInput(input: unknown, applying = false) {
+  const body = object(input);
+  if (Object.keys(body).some(k => !["copyIds", "conditionConfirmed", ...(applying ? ["confirmNotCounted", "expected"] : [])].includes(k))
+    || !Array.isArray(body.copyIds) || !body.copyIds.length || body.copyIds.length > 3
+    || body.copyIds.some(id => typeof id !== "string" || !id || id.length > 200)
+    || new Set(body.copyIds).size !== body.copyIds.length || typeof body.conditionConfirmed !== "boolean") fail("Selecciona entre una y tres copias distintas y revisa su condicion.");
+  if (applying && body.confirmNotCounted !== true) fail("Confirma que estas copias todavia no estan contabilizadas en el stock.");
+  const ids = body.copyIds as string[];
+  if (applying && (!Array.isArray(body.expected) || body.expected.length !== body.copyIds.length || new Set(body.expected.map(e => e?.copyId)).size !== body.copyIds.length
+    || body.expected.some(e => !e || typeof e !== "object" || !ids.includes(e.copyId) || typeof e.fingerprint !== "string" || !e.fingerprint || e.fingerprint.length > 5000
+      || typeof e.inventoryItemId !== "string" || !/^[0-9a-f-]{36}$/i.test(e.inventoryItemId)))) fail("Vuelve a revisar la muestra antes de confirmarla.");
+  return body as { copyIds: string[]; conditionConfirmed: boolean; confirmNotCounted?: boolean; expected?: Array<{copyId:string;fingerprint:string;inventoryItemId:string}> };
+}
 export function maultService(db: PGlite, actor: AuthenticatedUser, source: PrivateSource | null,
   { fetcher = fetch, invalidate = () => {} }: { fetcher?: typeof fetch; invalidate?: () => void } = {}) {
   requireMaultAdmin(actor);
@@ -41,7 +54,7 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
     async preview(query: Record<string, unknown>) {
       return listMaultCopies(db, actor, { status: String(query.status || "all"), offset: Number(query.offset || 0) });
     },
-    async run() {
+    async run(readOnly = false) {
       const provider = client();
       const { token, connection } = await claimMaultLease(db, actor);
       try {
@@ -50,6 +63,7 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
         if (connection.config.collections.some(c => !collections.some(source => source.id === c.id))) fail("Una coleccion configurada no pertenece a la clave Mault.", 409);
         const page = await provider.page(connection.next_page, connection.watermark);
         const staged = await stageMaultPage(db, actor, token, page);
+        if (readOnly) return { ...staged, imported: 0 as const };
         const prepared = [];
         let imported = 0;
         for (const row of await listMaultQueue(db, actor)) {
@@ -96,19 +110,30 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
         return { prepared };
       } finally { await releaseMaultLease(db, actor, token); }
     },
-    async apply(input: unknown) {
+    async sample(input: unknown) {
+      const body = sampleInput(input);
+      const connection = await getMaultConnection(db, actor);
+      if (connection.config.autoImport) fail("Apaga la importacion automatica antes de probar la muestra.", 409);
+      if (!connection.baseline_complete) fail("Completa Leer todo Mault antes de probar la muestra.", 409);
+      await this.prepareSelection(body);
+      return previewMaultSample(db, actor, body.copyIds, body.conditionConfirmed);
+    },
+    async apply(input: unknown, sampleOnly = false) {
       client();
-      const body = object(input);
+      const sample = sampleOnly ? sampleInput(input, true) : null;
+      const body = sample ? { copyIds: sample.copyIds, conditionConfirmed: sample.conditionConfirmed, confirmHistory: true } : object(input);
       if (Object.keys(body).some(k => !["copyIds", "confirmHistory", "conditionConfirmed"].includes(k)) || !Array.isArray(body.copyIds)
         || (body.confirmHistory !== undefined && typeof body.confirmHistory !== "boolean")
         || (body.conditionConfirmed !== undefined && typeof body.conditionConfirmed !== "boolean")) fail("Solicitud Mault invalida.");
-      const ids = body.copyIds as string[], options = { confirmHistory: body.confirmHistory === true, conditionConfirmed: body.conditionConfirmed === true };
+      const ids = body.copyIds as string[], options = { confirmHistory: body.confirmHistory === true, conditionConfirmed: body.conditionConfirmed === true, existingOnly: sampleOnly, expected: sample?.expected };
       const rows = await listMaultCopies(db, actor, { ids });
       if (rows.copies.length !== new Set(ids).size) fail("Una copia Mault no pertenece al negocio.", 404);
       const { token, connection } = await claimMaultLease(db, actor);
       try {
+        if (sampleOnly && connection.config.autoImport) fail("Apaga la importacion automatica antes de probar la muestra.", 409);
         for (const row of rows.copies) if (!row.appliedAt) {
           const raw = await client().card(row.copyId), copy = normalizeMaultCopy(raw);
+          if (sampleOnly && sample?.expected?.find(e => e.copyId === row.copyId)?.fingerprint !== maultCopyFingerprint(copy)) fail("La identidad cambio desde la vista previa. Vuelve a revisar la muestra.", 409);
           if (!connection.config.collections.some(c => c.id === copy.collectionId)) fail("La copia cambio a una coleccion no habilitada.", 409);
           await stageMaultPage(db, actor, token, { cards: [raw], nextPage: null, nextSince: new Date().toISOString() }, false);
           const fresh = (await listMaultCopies(db, actor, { ids: [row.copyId] })).copies[0];
