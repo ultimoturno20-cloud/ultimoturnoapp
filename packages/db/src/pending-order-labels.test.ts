@@ -47,13 +47,26 @@ test("pending labels include all pending reservations across sources, group buye
     };
     // A second line repeats the joined total, but must not add it twice.
     await db.query("insert into sale_items (id,business_id,sale_id,quantity,unit_price_ars,line_total_ars,price_currency,display_name) values ($1,$2,$3,1,0,0,'FREE','Bonus')", [crypto.randomUUID(), actor.businessId, orders[0].id]);
+    for (const [index, expansion, number, finish] of [[0,"Team Up","025/165","normal"], [1,"151","026/165","normal"], [2,"151","025/165","holo"]] as const) {
+      const distinct = await upsertInventoryItem(db, { sku: "LABEL-IDENTITY-" + index, name: "Pikachu", expansion, number,
+        language: "EN", condition: "NM", finish, quantityOnHand: 3, priceArs: 800 }, actor);
+      await db.query("insert into sale_items (id,business_id,sale_id,inventory_item_id,quantity,unit_price_ars,line_total_ars,price_currency,display_name) values ($1,$2,$3,$4,1,0,0,'FREE','Pikachu')", [crypto.randomUUID(), actor.businessId, orders[0].id, distinct.id]);
+    }
+    for (let index = 0; index < 2; index++) await db.query("insert into sale_items (id,business_id,sale_id,quantity,unit_price_ars,line_total_ars,price_currency,display_name) values ($1,$2,$3,1,0,0,'FREE','Mystery')", [crypto.randomUUID(), actor.businessId, orders[0].id]);
     const before = await snapshot();
     const data = await getPendingOrderLabels(db, actor);
+    assert.equal(data.consolidateCards, true);
     assert.equal(data.buyers.length, 134); // All 135 eligible orders, grouped into 134 buyers.
     const same = data.buyers.filter(label => label.buyer === "Same buyer");
     assert.equal(same.length, 1); assert.equal(same[0].totalArs, 1234.56); assert.equal(same[0].totalUsd, 4.68);
-    assert.equal(same[0].lines.length, 3); assert.equal(same[0].units, 4);
+    assert.equal(same[0].lines.length, 8); assert.equal(same[0].units, 9);
     assert.ok(same[0].lines.filter(line => !line.free).every(line => line.name === "Pikachu - 151 - #025/165"));
+    assert.equal(new Set(same[0].lines.filter(line => !line.free).map(line => line.identityKey)).size, 1);
+    assert.ok(same[0].lines.filter(line => !line.free).every(line => Boolean(line.identityKey)));
+    assert.equal(new Set(same[0].lines.filter(line => line.name.startsWith("Pikachu")).map(line => line.identityKey)).size, 4);
+    assert.ok(same[0].lines.some(line => line.name === "Pikachu - Team Up - #025/165"));
+    assert.ok(same[0].lines.some(line => line.name === "Pikachu - 151 - #026/165"));
+    assert.equal(new Set(same[0].lines.filter(line => line.name === "Mystery").map(line => line.identityKey)).size, 2);
     assert.equal(data.buyers.find(label => label.buyer === "Buyer QA 7")!.lines[0].name, "Premio - Promos");
     assert.equal(data.buyers.find(label => label.buyer === "Buyer QA 8")!.lines[0].name, "QA catalog - Promos - #002");
     assert.equal(data.buyers.find(label => label.buyer === "Buyer QA 9")!.lines[0].name, "Manual line 9");

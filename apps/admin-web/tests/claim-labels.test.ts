@@ -60,3 +60,23 @@ test("active label preview keeps card names, frees and exact buyer totals withou
   assert.throws(() => claimLabelsFromPreview(preview, "other"), /claim activo cambio/);
   assert.deepEqual(claimLabelsFromPreview({ ...preview, buyers: [] }, "active").buyers, []);
 });
+
+test("pending PDF consolidates exact card identities and quantities without changing totals or source lines", () => {
+  const line = (name: string, identityKey: string | undefined, quantity: number) => ({ name, identityKey, quantity,
+    unitPriceArs: 100, unitPriceUsd: 0, totalArs: quantity * 100, totalUsd: 0, free: false });
+  const data = { consolidateCards: true, buyers: [{ buyer: "Buyer QA", units: 12, totalArs: 1200, totalUsd: 2.34, lines: [
+    line("Pikachu - 151 - #025/165", "same-card", 1), line("Pikachu - 151 - #025/165", "same-card", 2),
+    line("Pikachu - Team Up - #025/165", "other-set", 1), line("Pikachu - 151 - #026/165", "other-number", 1),
+    line("Pikachu - 151 - #025/165", "other-variant", 1),
+    line("Unknown", undefined, 2), line("Unknown", undefined, 1),
+    line("Eevee - 151 - #133/165", "single-order-three-copies", 3)
+  ] }] };
+  const before = structuredClone(data);
+  const [block] = buildClaimLabelBlocks(data, text => text.length);
+  assert.deepEqual(block.lines, ["Pikachu - 151 - #025/165 x3", "Pikachu - Team Up - #025/165", "Pikachu - 151 - #026/165",
+    "Pikachu - 151 - #025/165", "Unknown x2", "Unknown", "Eevee - 151 - #133/165 x3", "Total: ARS $ 1.200,00 + USD $ 2,34"]);
+  assert.deepEqual(data, before);
+  const [claim] = buildClaimLabelBlocks({ buyers: data.buyers }, text => text.length);
+  assert.equal(claim.lines.length, data.buyers[0].lines.length + 1);
+  assert.ok(!claim.lines.some(text => text.endsWith("x3")));
+});
