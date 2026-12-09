@@ -1,5 +1,5 @@
 import { inventoryTags } from "./inventory-query.js";
-import type { MaultIntakeCopy } from "./mault-intake.js";
+import { maultCopyFingerprint, type MaultIntakeCopy } from "./mault-intake.js";
 
 export type MaultSyncConfig = {
   enabled: boolean; autoImport: boolean; requireReviewed: boolean; requireStorage: boolean;
@@ -51,3 +51,14 @@ export type MaultSampleLine = {
   reasons: string[];
 };
 export type MaultSamplePreview = { lines: MaultSampleLine[]; canApply: boolean };
+
+/** Image lookup has no condition confirmation, quantity or price side effect. */
+export type MaultImageResult = { copy: MaultCopyView; imageError: string | null };
+export function maultImageTextKey(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[’‘]/g, "'").replace(/[‐‑‒–—]/g, "-").replace(/\s+/g, " ").trim();
+}
+export function maultResolvedImageMatches(copy: MaultIntakeCopy, image: MaultResolvedImage | null): image is MaultResolvedImage {
+  return Boolean(image && image.verifiedFingerprint === maultCopyFingerprint(copy) && maultImageTextKey(copy.name)
+    && maultImageTextKey(image.name) === maultImageTextKey(copy.name) && (!copy.setName || maultImageTextKey(image.expansion) === maultImageTextKey(copy.setName)));
+}
