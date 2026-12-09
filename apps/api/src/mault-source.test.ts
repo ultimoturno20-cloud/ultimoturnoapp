@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { maultSource, verifyMaultImage } from "./mault-source.js";
+import { maultSource, verifyMaultImage, resolveMaultImage } from "./mault-source.js";
+import { normalizeMaultCopy } from "@ultimoturno/domain";
 
 test("Mault pagination rebases the hosted alias without leaking credentials or changing filters", async () => {
   const requests: string[] = [];
@@ -23,6 +24,45 @@ test("Mault pagination rebases the hosted alias without leaking credentials or c
   await assert.rejects(source.page(null, since), /invalida/);
   await assert.rejects(source.page("https://external.test/cards", since), /fuera de alcance/);
   assert.equal(requests.length, 3);
+});
+
+const imageCopy = (extra = {}) => normalizeMaultCopy({object:"scanned_card",id:"image-qa",card_id:"sv08-042",name:"Milotic ex",game:"pokemon",set:"sv08",set_name:"Surging Sparks",collector_number:"042",lang:"en",finish:"foil",foil_type:"Holo",stamp:null,condition:"NM",needs_review:false,...extra});
+const imageDetail = {id:"sv08-042",name:"Milotic ex",localId:"042",set:{id:"sv08",name:"Surging Sparks",cardCount:{official:191}},image:"https://assets.tcgdex.net/en/sv/sv08/042"};
+function catalogFixture(detail:unknown=imageDetail,summaries:unknown=[{id:"sv08-042",name:"Milotic ex",localId:"042"}],directStatus=200) {
+  const calls:string[]=[];
+  const fetcher:typeof fetch=async(target,options)=>{
+    const url=new URL(String(target));calls.push(url.href);assert.equal(options?.redirect,"error");
+    assert.ok(!(options?.headers as Record<string,string>|undefined)?.["X-API-Key"]);
+    if(url.hostname==="api.tcgdex.net") {
+      if(url.search)return Response.json(summaries);
+      if(url.pathname.endsWith("/foreign-id")||directStatus!==200)return new Response("",{status:directStatus===200?404:directStatus});
+      return Response.json(detail);
+    }
+    assert.equal(url.hostname,"assets.tcgdex.net");
+    return new Response(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=","base64"),{headers:{"content-type":"image/png"}});
+  };
+  return {calls,fetcher};
+}
+test("Mault finds an image by exact name, number and expansion when the external ID is missing from the catalog",async()=>{
+  const mock=catalogFixture(imageDetail,[{id:"sv08-217",name:"Milotic ex",localId:"217"},{id:"sv08-042",name:"Milotic ex",localId:"042"}]);
+  const result=await resolveMaultImage(imageCopy({card_id:"foreign-id",collector_number:"42/191"}),mock.fetcher);
+  assert.equal(result.imageUrl,imageDetail.image+"/high.webp");assert.equal(result.expansion,"Surging Sparks");
+  const query=new URL(mock.calls.find(c=>c.includes("?"))!);assert.equal(query.searchParams.get("name"),"eq:Milotic ex");assert.equal(query.searchParams.get("set.id"),"eq:sv08");
+  assert.ok(mock.calls.every(c=>["api.tcgdex.net","assets.tcgdex.net"].includes(new URL(c).hostname)));
+});
+test("Mault rejects wrong names, genders, expansions, numbers and denominators even if the external ID matches",async()=>{
+  for(const detail of[{...imageDetail,name:"Other"},{...imageDetail,set:{...imageDetail.set,name:"Team Up"}},{...imageDetail,set:{...imageDetail.set,id:"sv07"}},{...imageDetail,localId:"043"},{...imageDetail,set:{...imageDetail.set,cardCount:{official:190}}}]){
+    const mock=catalogFixture(detail);await assert.rejects(resolveMaultImage(imageCopy({collector_number:"042/191"}),mock.fetcher),/no coincide/);assert.ok(mock.calls.every(c=>!c.includes("assets.tcgdex.net")));
+  }
+  const gender=catalogFixture({...imageDetail,name:"Nidoran♂"},[]);await assert.rejects(resolveMaultImage(imageCopy({name:"Nidoran♀"}),gender.fetcher),/unica/);
+});
+test("Mault refuses ambiguous/truncated search, wrong image language and stamps without choosing a convenient result",async()=>{
+  for(const summaries of[[{id:"a",name:"Milotic ex",localId:"042"},{id:"b",name:"Milotic ex",localId:"042"}],Array.from({length:100},()=>({id:"a",name:"Milotic ex",localId:"042"}))]){
+    const mock=catalogFixture(imageDetail,summaries);await assert.rejects(resolveMaultImage(imageCopy({card_id:"foreign-id"}),mock.fetcher),/unica/);assert.ok(mock.calls.every(c=>!c.includes("assets.tcgdex.net")));
+  }
+  const wrong=catalogFixture({...imageDetail,image:"https://assets.tcgdex.net/es/sv/sv08/042"});await assert.rejects(resolveMaultImage(imageCopy(),wrong.fetcher),/idioma/);
+  const stamped=catalogFixture();await assert.rejects(resolveMaultImage(imageCopy({stamp:"Prize Pack"}),stamped.fetcher),/manual/);await assert.rejects(resolveMaultImage(imageCopy({game:"pokemonjp",lang:"ja"}),stamped.fetcher),/manual/);assert.equal(stamped.calls.length,0);
+  const rate=catalogFixture(imageDetail,[],429);await assert.rejects(resolveMaultImage(imageCopy(),rate.fetcher),/429/);assert.equal(rate.calls.length,1);
 });
 
 test("Mault image verification refuses other hosts, languages, redirects and non-image payloads", async () => {

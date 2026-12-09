@@ -32,6 +32,8 @@
 .mault-panel button,.mault-panel a { white-space: normal; overflow-wrap: anywhere; }
 .mault-help,.mault-next-action,.mault-empty { padding: .85rem; background: #ffffff08; border-left: 3px solid #be4055; line-height: 1.5; }
 .mault-pagination { justify-content: space-between; }
+.mault-image-progress { color: #c9c9d1; font-size: .85rem; }
+.mault-image-error { border-left: 2px solid #be4055; padding-left: .6rem; font-size: .85rem; }
 .mault-step { border: 1px solid #ffffff26; border-radius: .7rem; padding: 1rem; margin: 1rem 0; }
 .mault-step h4 { margin-top: 0; }
 .mault-sample-line { border-top: 1px solid #ffffff26; padding: .8rem 0; overflow-wrap: anywhere; }

@@ -38,3 +38,36 @@ Sin nueva migracion/cache/base de datos. No activa autoImport/worker ni modifica
 precios o cantidades. QA con proveedores sinteticos, regresiones negativas y
 PGlite nuevo; muestra fuente real solo en lectura, sin exportar claves o compradores.
 Gate y revision cruzada antes de publicar. Produccion se confirma por SHA.
+
+## Implementacion
+
+Contrato #55 integrado en db60f61 antes del consumidor; implementacion en
+codex/mault-image-linking. La ruta no llama stageMaultPage ni funciones de stock:
+si los datos de la fuente cambiaron pide actualizar el listado antes de vincular.
+Una imagen solo se guarda si el payload completo, fingerprint y lease siguen
+vigentes y no aparecio una imagen manual durante la consulta.
+
+El ID del proveedor se comprueba con nombre, numero y set. Si falta en el catalogo
+o contradice los campos, se busca por nombre y set, se filtra el numero y se
+exige un unico detalle completo coincidente. El denominador se valida contra
+cardCount.official. No se confunden Nidoran hembra/macho, estrellas ni signos
+de Unown. Se conservan los fingerprints de recibos ya existentes.
+
+La preparacion de una carga tambien conserva una imagen manual obsoleta o con
+fallo HTTP, pero exige reconfirmarla. Preview y apply bajo locks verifican nombre,
+expansion, fingerprint y motivos pendientes. El guard de escritura de resolucion
+compara payload e imagen manual esperada para no reemplazar una edicion posterior.
+Un fallo de ingreso conserva la imagen verificada para su revision/reintento.
+
+El navegador resuelve solo la pagina visible y omite imagenes manuales vigentes
+y copias ingresadas. El flujo espera la consulta actual antes de leer, configurar
+o cargar usando el mismo lease; al salir o cambiar pagina no inicia las siguientes.
+Los errores no se reintentan cada 15 segundos. Actualizar estado los reintenta.
+
+QA: fuentes sinteticas negativas, PGlite nuevo con estado/orden/recibos y filas
+operativas intactas en lookup; override manual, lease vencido, payload cambiado,
+otro negocio, archivo roto y manual obsoleta bloqueada. Chrome con API sintetica
+en cinco anchos/tres apartados, progreso, error/reintento, no retry por polling,
+espera antes de lectura, cancelacion y flujo de carga existente. Muestra real
+leida de Mault y TCGdex, incluyendo ID reemplazado por uno inexistente para
+comprobar busqueda por campos, sin escribir datos productivos.

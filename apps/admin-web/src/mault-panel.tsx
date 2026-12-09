@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { defaultMaultSyncConfig, inventoryTags, maultCopyFingerprint, type MaultSyncConfig, type MaultCopyView, type MaultSamplePreview } from "@ultimoturno/domain";
+import { defaultMaultSyncConfig, inventoryTags, maultCopyFingerprint, maultResolvedImageMatches, type MaultSyncConfig, type MaultCopyView, type MaultSamplePreview, type MaultImageResult } from "@ultimoturno/domain";
 import type { ApiOptions } from "./admin-api.js";
 import { readAllMault } from "./mault-reading.js";
 import "./mault-panel.css";
@@ -33,6 +33,11 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
   const active=useRef(false),stopReading=useRef(false),mounted=useRef(true);
   const [tagTexts,setTagTexts]=useState<Record<string,string>>({});
   const [failedImages,setFailedImages]=useState<Set<string>>(new Set());
+  const [imageErrors,setImageErrors]=useState<Record<string,string>>({}),[imagesLoading,setImagesLoading]=useState(false),[imageRetry,setImageRetry]=useState(0);
+  const imageAttempts=useRef(new Set<string>()),imagePending=useRef<Promise<MaultImageResult>|null>(null);
+  const imageKey=(row:MaultCopyView)=>JSON.stringify([row.copyId,maultCopyFingerprint(row.copy),row.copy.name,row.copy.setName]);
+  const imagePageKey=page?JSON.stringify([filter,offset,page.copies.map(imageKey)]):"";
+  const failedImageKey=[...failedImages].sort().join("|");
   async function refresh(loadDraft=false) {
     const result=await request<Status>("/integrations/mault/status");
     if(!mounted.current)return;
@@ -55,14 +60,46 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
       .catch(error=>{if(!controller.signal.aborted)setFeedback(error instanceof Error?error.message:"No pudimos mostrar las cartas. Usá Actualizar estado para reintentar.");});
     return()=>controller.abort();
   },[filter,offset,request]);
+  useEffect(()=>{
+    if(!page||!status?.configured||busy||tab==="connection")return;
+    let cancelled=false;
+    const rows=page.copies;
+    async function resolveVisible(){
+      setImagesLoading(true);
+      try{
+        await imagePending.current?.catch(()=>undefined);
+        for(const row of rows){
+          if(cancelled||active.current||!mounted.current)break;
+          const key=imageKey(row);
+          if(row.appliedAt||imageAttempts.current.has(key)||(maultResolvedImageMatches(row.copy,row.resolved)&&!failedImages.has(row.resolved.imageUrl)))continue;
+          imageAttempts.current.add(key);
+          const pending=request<MaultImageResult>("/integrations/mault/images/resolve",{method:"POST",body:{copyId:row.copyId}});
+          imagePending.current=pending;
+          try{
+            const result=await pending;
+            if(!cancelled&&!active.current&&mounted.current){
+              setPage(current=>current?{...current,copies:current.copies.map(copy=>copy.copyId===row.copyId&&imageKey(copy)===key?result.copy:copy)}:current);
+              setImageErrors(previous=>{const next={...previous};if(result.imageError)next[row.copyId]=result.imageError;else delete next[row.copyId];return next;});
+              if(!result.imageError&&result.copy.resolved&&failedImages.has(result.copy.resolved.imageUrl))setFailedImages(previous=>{const next=new Set(previous);next.delete(result.copy.resolved!.imageUrl);return next;});
+            }
+          }catch(failure){
+            if(!cancelled&&!active.current&&mounted.current)setImageErrors(previous=>({...previous,[row.copyId]:failure instanceof Error?failure.message.replace(/^(GET|PUT|POST) .+ -> \d+: /,""):"No pudimos buscar la imagen. Reintentá con Actualizar estado."}));
+            if((failure as {status?:number})?.status===401||(failure as {status?:number})?.status===403)break;
+          }finally{if(imagePending.current===pending)imagePending.current=null;}
+        }
+      }finally{if(!cancelled&&mounted.current)setImagesLoading(false);}
+    }
+    void resolveVisible();
+    return()=>{cancelled=true;};
+  },[imagePageKey,status?.configured,busy,tab,imageRetry,failedImageKey,request]);
   async function act(action:()=>Promise<void>){
-    if(active.current)return;active.current=true;setBusy(true);setFeedback("");setSample(null);setNotCounted(false);
-    try{await action();}catch(error){if(mounted.current)setFeedback(error instanceof Error?error.message.replace(/^(GET|PUT|POST) .+ -> \d+: /,""):"No pudimos completar la acción. Actualizá el estado para comprobar el resultado.");}
+    if(active.current)return;active.current=true;setBusy(true);setImagesLoading(false);setFeedback("");setSample(null);setNotCounted(false);
+    try{await imagePending.current?.catch(()=>undefined);await action();}catch(error){if(mounted.current)setFeedback(error instanceof Error?error.message.replace(/^(GET|PUT|POST) .+ -> \d+: /,""):"No pudimos completar la acción. Actualizá el estado para comprobar el resultado.");}
     finally{active.current=false;if(mounted.current)setBusy(false);}
   }
-  useImperativeHandle(ref,()=>({refresh:async()=>{if(!active.current)await refresh(false);}}));
+  useImperativeHandle(ref,()=>({refresh:async()=>{if(!active.current&&!imagePending.current)await refresh(false);}}));
   async function readEverything(){
-    stopReading.current=false;setReading(true);setProgress("Conectando con Mault…");
+    stopReading.current=false;imageAttempts.current.clear();setImageErrors({});setReading(true);setProgress("Conectando con Mault…");
     try{
       const result=await readAllMault(request,(_pages,copies)=>{if(mounted.current)setProgress(`${copies} copias recibidas de Mault en esta lectura.`);},()=>stopReading.current);
       if(mounted.current){await refresh();setFeedback(result.complete?"Listado actualizado. Ahora podés elegir las copias que querés cargar. El stock y los precios siguen iguales.":"Lectura detenida y avance guardado. Pulsá Traer cartas de Mault para continuar desde ahí.");}
@@ -74,18 +111,20 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
   const filterControl=<label>Ver cartas por estado<select disabled={busy} value={filter} onChange={event=>{setFilter(event.target.value);setOffset(0);}}><option value="all">Todos los estados</option>{Object.entries(labels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>;
   const pagination=page&&<div className="mault-toolbar mault-pagination"><button type="button" className="secondary-action" disabled={busy||offset===0} onClick={()=>setOffset(Math.max(0,offset-50))}>Anteriores</button><span>{total?`${offset+1}–${Math.min(offset+50,total)} de ${total} copias`:"0 copias"}</span><button type="button" className="secondary-action" disabled={busy||offset+50>=total} onClick={()=>setOffset(offset+50)}>Siguientes</button></div>;
   function cardList(selectable:boolean){return <>
+    <p className="mault-image-progress" role="status">{imagesLoading?"Buscando imágenes de estas cartas por nombre, número y expansión…":"Las imágenes se vinculan por nombre, número y expansión, respetando el idioma. Las coincidencias dudosas quedan para revisar."}</p>
     {!page&&<p role="status">Cargando cartas…</p>}
     {page&&!page.copies.length&&<p className="mault-empty">{total?"No hay cartas en esta página.":filter!=="all"?"No hay cartas con este estado.":"Todavía no hay cartas en el listado. Traé las cartas de Mault para empezar."}</p>}
     <div className="mault-copy-list" aria-label={selectable?"Cartas para elegir":"Cartas registradas desde Mault"}>{page?.copies.map(row=><article key={row.copyId}>
       {selectable?<label className="mault-check"><input type="checkbox" aria-label={`Seleccionar ${row.copy.name}`} checked={selected.includes(row.copyId)} disabled={busy||Boolean(row.appliedAt)||(!selected.includes(row.copyId)&&selected.length>=3)} onChange={event=>{setSample(null);setNotCounted(false);setCondition(false);setSelected(previous=>event.target.checked?[...previous,row.copyId]:previous.filter(id=>id!==row.copyId));}}/><strong>{row.copy.name}</strong></label>:<strong>{row.copy.name}</strong>}
-      <div className="mault-copy-detail">{row.resolved&&!failedImages.has(row.resolved.imageUrl)?<img loading="lazy" src={row.resolved.imageUrl} alt={`${row.copy.name} · ${row.copy.language}`} onError={()=>setFailedImages(previous=>new Set([...previous,row.resolved!.imageUrl]))}/>:<span className="mault-no-image">{row.resolved?"Imagen no disponible":"Imagen por verificar"}</span>}
+      <div className="mault-copy-detail">{maultResolvedImageMatches(row.copy,row.resolved)&&!failedImages.has(row.resolved.imageUrl)?<img loading="lazy" src={row.resolved.imageUrl} alt={`${row.copy.name} · ${row.copy.language}`} onError={()=>setFailedImages(previous=>new Set([...previous,row.resolved!.imageUrl]))}/>:<span className="mault-no-image">{imageErrors[row.copyId]?"Revisar imagen":row.resolved?"Imagen no disponible":imagesLoading&&!row.appliedAt?"Buscando imagen":"Imagen pendiente"}</span>}
         <div><p>{row.copy.setName||row.copy.setCode} · #{row.copy.number}</p><p>{row.copy.language} · {row.copy.condition} · {row.copy.sourceFoilType||"Normal"}{row.copy.stamp?` · ${row.copy.stamp}`:""}</p><p>Colección: {status?.config.collections.find(c=>c.id===row.copy.collectionId)?.label||"Sin habilitar"}</p><p>{row.copy.location?`Ubicación: ${row.copy.location.name} · posición ${row.copy.location.position??"—"}`:"Falta asignar una ubicación en Mault"}</p><p><strong>{labels[row.status]||"Revisar"}</strong></p><p>{descriptions[row.status]}</p>{row.reasons.map(reason=><p key={reason}>{reasonLabel(reason)}</p>)}</div>
       </div>
+      {imageErrors[row.copyId]&&<p className="mault-image-error">{reasonLabel(imageErrors[row.copyId])} Para reintentar la búsqueda usá Actualizar estado.</p>}
       {!row.appliedAt&&<MaultManualImage row={row} request={request} busy={busy} act={act} refresh={()=>refresh()}/>}
     </article>)}</div>{pagination}
   </>;}
   return <section className="panel mault-panel" aria-label="Gestión de MAULT">
-    <div className="section-heading mault-heading"><div><p className="eyebrow">Escáner e inventario</p><h2>MAULT</h2><p>Gestioná las cartas escaneadas y su ingreso al stock de UltimoTurno desde acá.</p></div><button type="button" className="secondary-action" disabled={busy} onClick={()=>void act(()=>refresh(false))}>Actualizar estado</button></div>
+    <div className="section-heading mault-heading"><div><p className="eyebrow">Escáner e inventario</p><h2>MAULT</h2><p>Gestioná las cartas escaneadas y su ingreso al stock de UltimoTurno desde acá.</p></div><button type="button" className="secondary-action" disabled={busy} onClick={()=>void act(async()=>{await refresh(false);imageAttempts.current.clear();setImageErrors({});setImageRetry(value=>value+1);})}>Actualizar estado</button></div>
     {feedback&&<p className="mault-feedback" role="status">{feedback}</p>}
     {!status&&<p>Cargando la conexión… Si aparece un error, usá Actualizar estado para reintentar.</p>}
     {status&&<>
