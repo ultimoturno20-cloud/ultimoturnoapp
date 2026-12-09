@@ -54,8 +54,11 @@ export type MaultSamplePreview = { lines: MaultSampleLine[]; canApply: boolean }
 
 /** Image lookup has no condition confirmation, quantity or price side effect. */
 export type MaultImageResult = { copy: MaultCopyView; imageError: string | null };
+export function maultImageTextKey(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[’‘]/g, "'").replace(/[‐‑‒–—]/g, "-").replace(/\s+/g, " ").trim();
+}
 export function maultResolvedImageMatches(copy: MaultIntakeCopy, image: MaultResolvedImage | null): image is MaultResolvedImage {
-  const key = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  return Boolean(image && image.verifiedFingerprint === maultCopyFingerprint(copy) && key(copy.name)
-    && key(image.name) === key(copy.name) && (!copy.setName || key(image.expansion) === key(copy.setName)));
+  return Boolean(image && image.verifiedFingerprint === maultCopyFingerprint(copy) && maultImageTextKey(copy.name)
+    && maultImageTextKey(image.name) === maultImageTextKey(copy.name) && (!copy.setName || maultImageTextKey(image.expansion) === maultImageTextKey(copy.setName)));
 }
