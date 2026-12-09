@@ -95,6 +95,7 @@
     { "source": "/admin/carga-movil", "destination": "/admin.html" },
     { "source": "/admin/revendedores", "destination": "/admin.html" },
     { "source": "/admin/configuracion", "destination": "/admin.html" },
+    { "source": "/admin/mault", "destination": "/admin.html" },
     { "source": "/portal-revendedor", "destination": "/admin.html" },
     { "source": "/portal-revendedor/:path*", "destination": "/admin.html" }
   ],

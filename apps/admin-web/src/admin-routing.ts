@@ -1,4 +1,4 @@
-export type AdminView = "dashboard" | "inventory" | "stock-intake" | "claims" | "claim-planner" | "claim-live" | "lot-quotes" | "orders" | "sales" | "purchases" | "catalog" | "movements" | "import" | "mobile-intake" | "resellers" | "admin";
+export type AdminView = "dashboard" | "inventory" | "stock-intake" | "claims" | "claim-planner" | "claim-live" | "lot-quotes" | "orders" | "sales" | "purchases" | "catalog" | "movements" | "import" | "mobile-intake" | "resellers" | "mault" | "admin";
 
 export const adminViewPaths: Record<AdminView, string> = {
   dashboard: "/admin",
@@ -16,6 +16,7 @@ export const adminViewPaths: Record<AdminView, string> = {
   import: "/admin/importar",
   "mobile-intake": "/admin/carga-movil",
   resellers: "/admin/revendedores",
+  mault: "/admin/mault",
   admin: "/admin/configuracion"
 };
 

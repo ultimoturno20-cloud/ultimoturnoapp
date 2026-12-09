@@ -28,7 +28,7 @@ import "./operational-workspace.css";
 import { adminViewPaths as viewPaths, adminViewFromUrl, isAdminPath, isResellerPortalPath, type AdminView as View } from "./admin-routing.js";
 import { retireLegacyStockWorker } from "./legacy-stock-worker.js";
 import { StoreSettingsPanel } from "./store-settings.js";
-import { MaultPanel } from "./mault-panel.js";
+import { MaultPanel, type MaultPanelHandle } from "./mault-panel.js";
 import { storePriceChangeKey } from "./store-admin-state.js";
 import { Trophy } from "lucide-react";
 import { ClaimBuyerRanking } from "./claim-buyers.js";
@@ -1010,6 +1010,7 @@ function App() {
   const activeViewRefreshes = useRef(0);
   const historyView = useRef<OperationalHistoryHandle>(null);
   const quotesView = useRef<LotQuotesHandle>(null);
+  const maultView = useRef<MaultPanelHandle>(null);
   const routeInitialized = useRef(false);
   const [userName, setUserName] = useState("");
   const [userId, setUserId] = useState("");
@@ -1247,6 +1248,8 @@ function App() {
         updates.push(() => setStock(stockData));
       } else if (targetView === "lot-quotes") {
         await quotesView.current?.refresh(force);
+      } else if (targetView === "mault") {
+        await maultView.current?.refresh();
       } else if (targetView === "claims") {
         const [claimsData, stockData] = await Promise.all([api<ClaimsWorkspace>("/claims"), api<{ summary: StockSummary; items: StockRow[] }>("/stock")]);
         updates.push(() => { setClaims(claimsData); setStock(stockData); });
@@ -2805,6 +2808,7 @@ function App() {
         <NavButton href={viewPaths.sales} icon="sales" active={view === "sales"} onClick={() => setView("sales")}>Caja</NavButton>
         <NavButton href={viewPaths.claims} icon="claims" active={view === "claims" || view === "claim-planner"} onClick={() => setView("claims")}>Claims</NavButton>
         <NavButton href={viewPaths["lot-quotes"]} icon="purchases" active={view === "lot-quotes"} onClick={() => setView("lot-quotes")}>Presupuestos</NavButton>
+        {userRoles.includes("admin") ? <NavButton href={viewPaths.mault} icon="import" active={view === "mault"} onClick={() => setView("mault")}>MAULT</NavButton> : null}
         <details className="more-nav">
           <summary>Mas</summary>
           <div onClick={(event) => {
@@ -2823,7 +2827,7 @@ function App() {
         </details></> : null}
       </nav>
 
-      {!restrictedStockOwner && view !== "stock-intake" && staleAutomaticSources.length ? (
+      {!restrictedStockOwner && view !== "stock-intake" && view !== "mault" && staleAutomaticSources.length ? (
         <section className="automation-alert" role="alert">
           <Icon name="activity" />
           <div>
@@ -2834,7 +2838,7 @@ function App() {
         </section>
       ) : null}
 
-      {!restrictedStockOwner && view !== "stock-intake" ? <OperationsDock
+      {!restrictedStockOwner && view !== "stock-intake" && view !== "mault" ? <OperationsDock
         collectedTodayArs={collectedTodayArs}
         pendingDebtArs={pendingDebtArs}
         overdueDebtCount={overdueDebtCount}
@@ -3063,6 +3067,7 @@ function App() {
         />
       ) : null}
       {view === "resellers" ? <ResellersAdminView stock={stock.items} assignmentOnly={restrictedStockOwner} blueRate={blueRate} /> : null}
+      {view === "mault" ? <section className="view mault-view">{userRoles.includes("admin") ? <MaultPanel ref={maultView} request={api}/> : <section className="panel"><h2>MAULT</h2><p>Necesitás una cuenta administradora para gestionar la conexión y cargar stock desde Mault.</p></section>}</section> : null}
       {view === "admin" ? (
         <AdminView
           environment={environment}
@@ -7263,7 +7268,7 @@ function AdminView(props: {
 
       <UserManagementPanel users={props.users} onCreated={props.onUserCreated} />
       <StoreSettingsPanel request={api}/>
-      <MaultPanel request={api}/>
+      <section className="panel"><h3>MAULT</h3><p>La conexión, las colecciones y la carga de cartas tienen una sección propia en el menú principal.</p><a className="secondary-action" href={viewPaths.mault}>Abrir MAULT</a></section>
 
       <section className="metrics admin-metrics">
         <Metric label="Perfil" value={props.environment.dataProfile} helper={props.environment.allowExamples ? "permite ejemplos" : "datos reales"} />
