@@ -28,8 +28,9 @@ export function maultFixtureProvider(imageBases: Record<string, string> = {}) {
       const language = url.pathname.split("/")[2], id = decodeURIComponent(url.pathname.split("/").pop()!);
       const source = [...copies.values()].find(c => c.card_id === id && c.lang === language);
       if (!source) return new Response("", { status: 404 });
-      return json({ id: wrongCatalog ? "other" : id, name: source.name, localId: source.collector_number,
-        set: { id: source.set, name: source.set_name }, image: imageBases[language] || `https://assets.tcgdex.net/${language}/qa/${id}` });
+      const [localId, denominator] = source.collector_number.split("/");
+      return json({ id: wrongCatalog ? "other" : id, name: source.name, localId,
+        set: { id: source.set, name: source.set_name, ...(denominator ? {cardCount:{official:Number(denominator)}} : {}) }, image: imageBases[language] || `https://assets.tcgdex.net/${language}/qa/${id}` });
     }
     if (url.hostname === "assets.tcgdex.net") return brokenImage ? new Response("missing", { status: 404 })
       : new Response(png, { headers: { "content-type": "image/png" } });

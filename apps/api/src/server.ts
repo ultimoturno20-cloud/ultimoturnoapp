@@ -4264,6 +4264,7 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
       if (action === "config" && request.method === "PUT") { sendJson(response, 200, await service.configure(await readJson(request, 32768))); return; }
       if (action === "run" && request.method === "POST") { sendJson(response, 200, await service.run()); return; }
       if (action === "read" && request.method === "POST") { sendJson(response, 200, await service.run(true)); return; }
+      if (action === "images/resolve" && request.method === "POST") { sendJson(response, 200, await service.resolveImage(await readJson(request, 2048))); return; }
       if (action === "sample" && request.method === "POST") { sendJson(response, 200, await service.sample(await readJson(request, 8192))); return; }
       if (action === "sample/apply" && request.method === "POST") { sendJson(response, 200, await service.apply(await readJson(request, 8192), true)); return; }
       if (action === "apply" && request.method === "POST") { sendJson(response, 200, await service.apply(await readJson(request, 8192))); return; }

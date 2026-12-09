@@ -1,7 +1,7 @@
 import type { PGlite } from "@electric-sql/pglite";
 import { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies, listMaultQueue,
-  recordMaultResolution, maultPolicyReasons, applyMaultCopies, previewMaultSample, requireMaultAdmin, inventoryTransaction, refreshMaultPriceReferences, type AuthenticatedUser } from "@ultimoturno/db";
-import { maultCopyFingerprint, normalizeMaultCopy, type MaultCopyView } from "@ultimoturno/domain";
+  recordMaultResolution, maultPolicyReasons, applyMaultCopies, previewMaultSample, saveMaultCopyImage, requireMaultAdmin, inventoryTransaction, refreshMaultPriceReferences, type AuthenticatedUser } from "@ultimoturno/db";
+import { maultCopyFingerprint, maultResolvedImageMatches, maultImageTextKey, normalizeMaultCopy, type MaultCopyView, type MaultImageResult } from "@ultimoturno/domain";
 import { maultSource, resolveMaultImage, verifyMaultImage } from "./mault-source.js";
 
 type PrivateSource = { baseUrl: string; apiKey: string };
@@ -34,11 +34,12 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
     let resolved = row.resolved;
     if (!reasons.length) {
       try {
-        if (resolved && resolved.verifiedFingerprint === maultCopyFingerprint(row.copy)) await verifyMaultImage(resolved.imageUrl, row.copy.sourceLanguage, fetcher);
+        if (resolved?.verifiedBy === "admin" && !maultResolvedImageMatches(row.copy,resolved)) throw new Error("Los datos cambiaron. Confirma nuevamente la imagen manual antes de cargar esta copia.");
+        if (maultResolvedImageMatches(row.copy, resolved)) await verifyMaultImage(resolved.imageUrl, row.copy.sourceLanguage, fetcher);
         else resolved = await resolveMaultImage(row.copy, fetcher);
-      } catch (error) { resolved = null; reasons.push(error instanceof Error ? error.message : "Imagen pendiente de verificacion."); }
+      } catch (error) { if (resolved?.verifiedBy !== "admin") resolved = null; reasons.push(error instanceof Error ? error.message : "Imagen pendiente de verificacion."); }
     }
-    await recordMaultResolution(db, actor, row.copy, resolved, reasons, history);
+    await recordMaultResolution(db, actor, row.copy, resolved, reasons, history, row.resolved);
     return { copyId: row.copyId, ready: !reasons.length && Boolean(resolved), reasons };
   }
   return {
@@ -53,6 +54,37 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
     },
     async preview(query: Record<string, unknown>) {
       return listMaultCopies(db, actor, { status: String(query.status || "all"), offset: Number(query.offset || 0) });
+    },
+    async resolveImage(input: unknown): Promise<MaultImageResult> {
+      const body = object(input);
+      if (Object.keys(body).some(k => k !== "copyId") || typeof body.copyId !== "string" || !body.copyId || body.copyId.length > 200) fail("Seleccion de imagen invalida.");
+      const id = body.copyId;
+      const getCopy = async () => (await listMaultCopies(db,actor,{ids:[id]})).copies[0];
+      const row = await getCopy();
+      if (!row) fail("La copia no pertenece al negocio.",404);
+      if (row.appliedAt) return {copy:row,imageError:null};
+      const provider = client();
+      const {token,connection} = await claimMaultLease(db,actor);
+      try {
+        if (!connection.config.collections.some(c=>c.id===row.copy.collectionId)) fail("La coleccion no esta habilitada.",409);
+        const current = normalizeMaultCopy(await provider.card(id));
+        if (maultCopyFingerprint(current)!==maultCopyFingerprint(row.copy) || maultImageTextKey(current.name)!==maultImageTextKey(row.copy.name)
+          || maultImageTextKey(current.setName)!==maultImageTextKey(row.copy.setName) || current.collectionId!==row.copy.collectionId) {
+          return {copy:row,imageError:"Los datos cambiaron en Mault. Trae el listado para actualizar nombre, numero y expansion."};
+        }
+        if (row.resolved?.verifiedBy === "admin") {
+          if (!maultResolvedImageMatches(row.copy,row.resolved)) return {copy:row,imageError:"Los datos cambiaron. Confirma nuevamente la imagen manual de esta copia."};
+          try {await verifyMaultImage(row.resolved.imageUrl,row.copy.sourceLanguage,fetcher);return {copy:row,imageError:null};}
+          catch(failure){return {copy:row,imageError:failure instanceof Error?failure.message:"No se pudo verificar la imagen manual."};}
+        }
+        try {
+          const image = maultResolvedImageMatches(row.copy,row.resolved) ? {...row.resolved,imageUrl:await verifyMaultImage(row.resolved.imageUrl,row.copy.sourceLanguage,fetcher)} : await resolveMaultImage(row.copy,fetcher);
+          await saveMaultCopyImage(db,actor,row.copy,image,token);
+          return {copy:await getCopy(),imageError:null};
+        } catch (failure) {
+          return {copy:await getCopy(),imageError:failure instanceof Error?failure.message:"No se pudo vincular una imagen exacta."};
+        }
+      } finally {await releaseMaultLease(db,actor,token);}
     },
     async run(readOnly = false) {
       const provider = client();
@@ -70,7 +102,7 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
           let current: unknown;
           try { current = await provider.card(row.copyId); }
           catch {
-            await recordMaultResolution(db, actor, row.copy, null, ["source_unavailable"]);
+            await recordMaultResolution(db, actor, row.copy, row.resolved, ["source_unavailable"], false, row.resolved);
             prepared.push({ copyId: row.copyId, ready: false, reasons: ["source_unavailable"] });
             continue;
           }
@@ -78,12 +110,12 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
           const fresh = (await listMaultCopies(db, actor, { ids: [row.copyId] })).copies[0];
           const normalized = normalizeMaultCopy(current);
           if (!connection.config.collections.some(c => c.id === normalized.collectionId)) {
-            await recordMaultResolution(db, actor, row.copy, null, ["collection_not_enabled"]); continue;
+            await recordMaultResolution(db, actor, row.copy, row.resolved, ["collection_not_enabled"], false, row.resolved); continue;
           }
           const result = await prepare(fresh, false, false); prepared.push(result);
           if (connection.config.autoImport && result.ready) {
             try { const receipt = await applyMaultCopies(db, actor, [row.copyId], { confirmHistory: false, conditionConfirmed: false, leaseToken: token }); imported += receipt.imported; }
-            catch { await recordMaultResolution(db, actor, fresh.copy, fresh.resolved, ["import_requires_review"]); }
+            catch { const pending=(await listMaultCopies(db,actor,{ids:[row.copyId]})).copies[0];await recordMaultResolution(db, actor, pending.copy, pending.resolved, ["import_requires_review"],false,pending.resolved); }
             finally { invalidate(); }
           }
         }
@@ -153,7 +185,7 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
       const { config } = await getMaultConnection(db, actor);
       await inventoryTransaction(db, async tx => {
         await recordMaultResolution(tx, actor, row.copy, { imageUrl, name: row.copy.name, expansion: row.copy.setName || row.copy.setCode,
-          verifiedFingerprint: maultCopyFingerprint(row.copy), verifiedBy: "admin" }, maultPolicyReasons(row.copy, config), true);
+          verifiedFingerprint: maultCopyFingerprint(row.copy), verifiedBy: "admin" }, maultPolicyReasons(row.copy, config), true, row.resolved);
         await tx.query(`insert into audit_log(id,business_id,actor_user_id,action,entity_type,entity_id,after_data)
           values($1,$2,$3,'mault.verify_image','mault_copy',$4,$5::jsonb)`, [crypto.randomUUID(), actor.businessId, actor.id, row.copyId,
           JSON.stringify({ fingerprint: maultCopyFingerprint(row.copy), stamp: row.copy.stamp, identityConfirmed: true })]);

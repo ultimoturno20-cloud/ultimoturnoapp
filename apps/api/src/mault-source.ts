@@ -1,7 +1,8 @@
-import { maultCopyFingerprint, type MaultIntakeCopy, type MaultResolvedImage } from "@ultimoturno/domain";
+import { maultCopyFingerprint, maultImageTextKey, maultNumberKey, type MaultIntakeCopy, type MaultResolvedImage } from "@ultimoturno/domain";
 
 type Fetcher = typeof fetch;
 const error = (message: string): never => { throw new Error(message); };
+class ProviderHttpError extends Error { constructor(public status: number) { super(`Proveedor HTTP ${status}.`); } }
 async function bytes(response: Response, limit: number) {
   if (!response.body || Number(response.headers.get("content-length") || 0) > limit) error("Respuesta del proveedor demasiado grande.");
   const reader = response.body!.getReader(), chunks: Uint8Array[] = [];
@@ -15,7 +16,7 @@ async function json(url: URL, fetcher: Fetcher, headers: Record<string, string> 
   let response: Response;
   try { response = await fetcher(url.href, { method: "GET", headers: { Accept: "application/json", ...headers }, redirect: "error", signal: AbortSignal.timeout(8000) }); }
   catch { return error("No se pudo conectar al proveedor."); }
-  if (!response.ok) error(`Proveedor HTTP ${response.status}.`);
+  if (!response.ok) throw new ProviderHttpError(response.status);
   if (!response.headers.get("content-type")?.includes("application/json")) error("El proveedor no devolvio JSON.");
   const body = await bytes(response, 2_000_000);
   try { return JSON.parse(body.toString("utf8")); } catch { return error("JSON de proveedor invalido."); }
@@ -70,7 +71,7 @@ export async function verifyMaultImage(imageUrl: string, sourceLanguage: string,
   let url: URL;
   try { url = new URL(imageUrl); } catch { return error("URL de imagen invalida."); }
   if (url.protocol !== "https:" || url.hostname !== "assets.tcgdex.net" || url.port || url.username || url.password
-    || url.search || url.hash || url.pathname.split("/")[1] !== sourceLanguage) error("Imagen fuera del proveedor o idioma permitido.");
+    || url.search || url.hash || url.pathname.split("/")[1] !== sourceLanguage.toLowerCase()) error("Imagen fuera del proveedor o idioma permitido.");
   let response: Response;
   try { response = await fetcher(url.href, { redirect: "error", signal: AbortSignal.timeout(8000) }); }
   catch { return error("No se pudo verificar la imagen."); }
@@ -83,14 +84,42 @@ export async function verifyMaultImage(imageUrl: string, sourceLanguage: string,
   if (!valid || body.length < 20) error("El archivo no es una imagen valida.");
   return url.href;
 }
-const key = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+type ImageCard = { id: string; name: string; localId: string; image: string; set: { id: string; name: string; cardCount?: { official?: number } } };
+function matchesImageCard(copy: MaultIntakeCopy, card: ImageCard) {
+  const parts = copy.number.split("/");
+  return parts.length <= 2 && typeof card?.id === "string" && typeof card.name === "string" && typeof card.localId === "string"
+    && typeof card.set?.id === "string" && typeof card.set.name === "string" && typeof card.image === "string"
+    && maultImageTextKey(card.name) === maultImageTextKey(copy.name)
+    && maultImageTextKey(card.set.id) === maultImageTextKey(copy.setCode)
+    && (!copy.setName || maultImageTextKey(card.set.name) === maultImageTextKey(copy.setName))
+    && maultNumberKey(card.localId) === maultNumberKey(parts[0])
+    && (parts.length === 1 || (Number.isSafeInteger(card.set.cardCount?.official) && maultNumberKey(String(card.set.cardCount!.official)) === maultNumberKey(parts[1])));
+}
 export async function resolveMaultImage(copy: MaultIntakeCopy, fetcher: Fetcher = fetch): Promise<MaultResolvedImage> {
   if (copy.sourceGame !== "pokemon") error("Catalogo japones requiere verificacion manual de imagen.");
-  const card = await json(new URL(`https://api.tcgdex.net/v2/${encodeURIComponent(copy.sourceLanguage)}/cards/${encodeURIComponent(copy.cardId)}`), fetcher);
-  if (card.id !== copy.cardId || typeof card.name !== "string" || key(card.name) !== key(copy.name)
-    || !card.set || key(String(card.set.id)) !== key(copy.setCode) || key(String(card.localId).replace(/^0+(?=\d)/, "")) !== key(copy.number.replace(/^0+(?=\d)/, ""))
-    || typeof card.set.name !== "string" || typeof card.image !== "string") error("El catalogo no coincide exactamente con la carta fuente.");
   if (copy.stamp) error("La imagen de una estampa requiere confirmacion manual.");
-  const imageUrl = await verifyMaultImage(`${card.image}/high.webp`, copy.sourceLanguage, fetcher);
+  if (!copy.name || !copy.number || !copy.setCode || !copy.language || !copy.finish) error("Faltan datos para identificar nombre, numero, expansion, idioma o acabado.");
+  const language = copy.sourceLanguage.toLowerCase();
+  const root = `https://api.tcgdex.net/v2/${encodeURIComponent(language)}/cards`;
+  let card: ImageCard | null = null;
+  try {
+    const direct = await json(new URL(`${root}/${encodeURIComponent(copy.cardId)}`), fetcher) as ImageCard;
+    if (direct?.id === copy.cardId && matchesImageCard(copy, direct)) card = direct;
+  } catch (failure) { if (!(failure instanceof ProviderHttpError) || failure.status !== 404) throw failure; }
+  if (!card) {
+    const query = new URL(root);
+    query.searchParams.set("name", "eq:" + copy.name.replace(/[’‘]/g, "'"));
+    query.searchParams.set("set.id", "eq:" + copy.setCode);
+    query.searchParams.set("pagination:itemsPerPage", "100");
+    const summaries = await json(query, fetcher) as Array<{id?: unknown; name?: unknown; localId?: unknown}>;
+    if (!Array.isArray(summaries) || summaries.length >= 100) error("No se puede acreditar una coincidencia unica del catalogo.");
+    const candidates = [...new Set(summaries.filter(c => typeof c?.id === "string" && typeof c.name === "string" && typeof c.localId === "string"
+      && maultImageTextKey(c.name) === maultImageTextKey(copy.name) && maultNumberKey(c.localId) === maultNumberKey(copy.number.split("/")[0])).map(c => c.id as string))];
+    if (candidates.length !== 1) error("No hay una coincidencia unica para nombre, numero y expansion. Revisa la identidad.");
+    const detail = await json(new URL(`${root}/${encodeURIComponent(candidates[0])}`), fetcher) as ImageCard;
+    if (detail?.id !== candidates[0] || !matchesImageCard(copy, detail)) error("El catalogo no coincide exactamente con nombre, numero, expansion e idioma.");
+    card = detail;
+  }
+  const imageUrl = await verifyMaultImage(`${card.image}/high.webp`, language, fetcher);
   return { imageUrl, name: card.name, expansion: card.set.name, verifiedFingerprint: maultCopyFingerprint(copy), verifiedBy: "tcgdex" };
 }

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { defaultMaultSyncConfig, normalizeMaultSyncConfig, normalizeMaultCopy, maultCopyFingerprint,
-  maultCategoryTags, maultInventoryFinish, maultNumbersMatch, maultFinishKey, maultLanguageKey, maultCardNameKey, maultReferenceExpansion, type MaultSyncConfig, type MaultIntakeCopy, type MaultResolvedImage, type MaultCopyView, type MaultSamplePreview } from "@ultimoturno/domain";
+  maultCategoryTags, maultInventoryFinish, maultNumbersMatch, maultFinishKey, maultLanguageKey, maultCardNameKey, maultReferenceExpansion, maultResolvedImageMatches, type MaultSyncConfig, type MaultIntakeCopy, type MaultResolvedImage, type MaultCopyView, type MaultSamplePreview } from "@ultimoturno/domain";
 import { inventoryTransaction, addInventoryStock, listStockForBusiness, getInventoryItem, type AuthenticatedUser, type DbStockRow } from "./index.js";
 import { associateMaultPriceReferences } from "./mault-price-references.js";
 
@@ -96,19 +96,31 @@ export async function listMaultCopies(db: PGlite, actor: AuthenticatedUser, inpu
   return { copies: rows.rows.map(view), totals: Object.fromEntries(totals.rows.map(r => [r.status, Number(r.count)])), offset, limit: 50 };
 }
 export async function recordMaultResolution(db: PGlite, actor: AuthenticatedUser, copy: MaultIntakeCopy,
-  resolved: MaultResolvedImage | null, reasons: string[], allowHistory = false) {
+  resolved: MaultResolvedImage | null, reasons: string[], allowHistory = false, expectedImage?: MaultResolvedImage | null) {
   requireMaultAdmin(actor);
   const fingerprint = maultCopyFingerprint(copy);
   const result = await db.query(`update mault_copies set resolved=$3::jsonb,reasons=$4::jsonb,
     status=case when status='baseline' then 'baseline' when $3::jsonb is not null and jsonb_array_length($4::jsonb)=0 then 'ready' else 'review' end,
     updated_at=clock_timestamp() where business_id=$1 and copy_id=$2 and observed_fingerprint=$5 and applied_at is null
-    and (status<>'baseline' or $6) returning copy_id`, [actor.businessId, copy.copyId, JSON.stringify(resolved), JSON.stringify(reasons), fingerprint, allowHistory]);
+    and (status<>'baseline' or $6) and payload=$8::jsonb
+    and (coalesce(resolved->>'verifiedBy','')<>'admin' or resolved=$7::jsonb) returning copy_id`, [actor.businessId, copy.copyId, JSON.stringify(resolved), JSON.stringify(reasons), fingerprint, allowHistory,JSON.stringify(expectedImage??null),JSON.stringify(copy)]);
   if (!result.rows.length) fail("La copia cambio mientras se verificaba. Recarga y reintenta.", 409);
 }
 export async function listMaultQueue(db: PGlite, actor: AuthenticatedUser) {
   requireMaultAdmin(actor);
   return (await db.query<CopyRow>(`select ${columns} from mault_copies where business_id=$1
     and status in ('pending','ready','review') and applied_at is null order by updated_at,copy_id limit 2`, [actor.businessId])).rows.map(view);
+}
+/** Only the image metadata changes; eligibility, ordering and operational data stay intact. */
+export async function saveMaultCopyImage(db: PGlite, actor: AuthenticatedUser, copy: MaultIntakeCopy, image: MaultResolvedImage, token: string) {
+  requireMaultAdmin(actor);
+  if (!maultResolvedImageMatches(copy,image)) fail("La imagen no acredita esta copia.", 409);
+  const result = await db.query(`update mault_copies set resolved=$3::jsonb
+    where business_id=$1 and copy_id=$2 and observed_fingerprint=$4 and payload=$5::jsonb and applied_at is null
+    and coalesce(resolved->>'verifiedBy','')<>'admin'
+    and exists(select 1 from mault_connections where business_id=$1 and lease_token=$6 and lease_until>clock_timestamp()) returning copy_id`,
+    [actor.businessId,copy.copyId,JSON.stringify(image),maultCopyFingerprint(copy),JSON.stringify(copy),token]);
+  if (!result.rows.length) fail("Los datos o la imagen manual cambiaron. Actualiza el listado antes de reintentar.", 409);
 }
 export function maultPolicyReasons(copy: MaultIntakeCopy, config: MaultSyncConfig, conditionConfirmed = false) {
   const reasons = [...copy.issues];
@@ -141,9 +153,9 @@ export async function previewMaultSample(db: PGlite, actor: AuthenticatedUser, i
     "select inventory_item_id,price_ars,price_usd from current_prices where business_id=$1", [actor.businessId])).rows;
   const quantities = new Map<string, number>();
   const lines = rows.copies.map(row => {
-    const reasons = maultPolicyReasons(row.copy, config, conditionConfirmed);
+    const reasons = [...maultPolicyReasons(row.copy, config, conditionConfirmed), ...row.reasons];
     if (row.appliedAt) reasons.push("Esta copia ya fue ingresada; no se volvera a sumar.");
-    if (!row.resolved || row.resolved.verifiedFingerprint !== maultCopyFingerprint(row.copy)) reasons.push("Falta verificar la imagen de esta copia.");
+    if (!maultResolvedImageMatches(row.copy,row.resolved)) reasons.push("Falta verificar la imagen de esta copia.");
     const matches = row.copy.finish ? stock.items.filter(i => matchesMaultStock(row.copy, row.resolved || {
       name: row.copy.name, expansion: row.copy.setName || row.copy.setCode }, i)) : [];
     const item = matches.length === 1 ? matches[0] : null;
@@ -183,8 +195,8 @@ export async function applyMaultCopies(db: PGlite, actor: AuthenticatedUser, ids
       }
       if (!configRow.baseline_complete) fail("Completa la primera lectura antes de importar.", 409);
       if (row.status === "baseline" && !options.confirmHistory) fail("El historico requiere confirmacion explicita.", 409);
-      const reasons = maultPolicyReasons(copy, configRow.config, options.conditionConfirmed);
-      if (!row.resolved || row.resolved.verifiedFingerprint !== row.observed_fingerprint) reasons.push("verified_image_required");
+      const reasons = [...maultPolicyReasons(copy, configRow.config, options.conditionConfirmed), ...row.reasons];
+      if (!maultResolvedImageMatches(copy,row.resolved)) reasons.push("verified_image_required");
       if (reasons.length) fail("La copia requiere revision: " + [...new Set(reasons)].join(", "), 409);
       const asset = row.resolved!;
       const sourceFinish = maultInventoryFinish(copy);
