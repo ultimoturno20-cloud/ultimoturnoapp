@@ -17,6 +17,21 @@
 .mault-no-image { width: 80px; min-width: 80px; padding: .5rem; font-size: .75rem; color: #a9a9ae; }
 .mault-feedback { border-left: 3px solid #d9363e; padding: .65rem; background: #ffffff08; }
 .mault-panel summary { cursor: pointer; padding: .6rem 0; }
+.mault-heading { flex-wrap: wrap; gap: 1rem; }
+.mault-overview { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,120px),1fr)); gap: .7rem; margin: 1.2rem 0; }
+.mault-overview > div { display: grid; gap: .5rem; padding: .9rem; border: 1px solid #ffffff26; border-radius: .7rem; min-width: 0; }
+.mault-overview span { font-size: .8rem; color: #b9b9c0; }
+.mault-overview strong { overflow-wrap: anywhere; }
+.mault-tabs { display: flex; flex-wrap: wrap; gap: .5rem; border-bottom: 1px solid #ffffff26; padding-bottom: .8rem; margin-bottom: 1.2rem; }
+.mault-tabs button { flex: 1 1 170px; background: #ffffff08; color: inherit; border: 1px solid #ffffff26; border-radius: .6rem; padding: .8rem; white-space: normal; }
+.mault-tabs button[aria-selected=true] { background: #852335; border-color: #ee5368; }
+.mault-tabs button:focus-visible { outline: 2px solid #f7b4bf; outline-offset: 3px; }
+.mault-tab-content { min-width: 0; }
+.mault-panel .mault-copy-list { max-height: min(65vh,650px); overflow-y: auto; overscroll-behavior-y: contain; padding: .25rem; align-items: start; }
+.mault-panel button,.mault-panel input,.mault-panel select,.mault-panel a { max-width: 100%; }
+.mault-panel button,.mault-panel a { white-space: normal; overflow-wrap: anywhere; }
+.mault-help,.mault-next-action,.mault-empty { padding: .85rem; background: #ffffff08; border-left: 3px solid #be4055; line-height: 1.5; }
+.mault-pagination { justify-content: space-between; }
 .mault-step { border: 1px solid #ffffff26; border-radius: .7rem; padding: 1rem; margin: 1rem 0; }
 .mault-step h4 { margin-top: 0; }
 .mault-sample-line { border-top: 1px solid #ffffff26; padding: .8rem 0; overflow-wrap: anywhere; }

@@ -15,6 +15,7 @@ test("every admin section resolves below /admin, including the renamed settings 
   }
   assert.equal(adminViewPaths.dashboard, "/admin");
   assert.equal(adminViewPaths.admin, "/admin/configuracion");
+  assert.equal(adminViewPaths.mault, "/admin/mault");
 });
 
 test("public and reseller paths cannot be treated as admin by prefix or legacy flags", () => {

@@ -1,5 +1,38 @@
 # Mault: lectura completa y muestra de tres cartas
 
+## Seccion MAULT — 09/12/2026
+
+Usuario solicita gestion propia y textos orientados a comenzar a cargar stock.
+Issue #43, sin OP, base main/produccion 77e9ade. Responsable Codex, rama
+codex/mault-workspace, mismo worktree. Alcance solo frontend: routing, menu,
+mault-panel y sus estilos; prueba existente de rutas y rewrite estatico en
+vercel.json para permitir enlaces directos. Sin API/DTO/migraciones.
+
+Ruta administrativa /admin/mault, boton MAULT visible para administradores en
+el menu principal, con recarga/enlace directo/atras/adelante. Configuracion
+general conserva un enlace a la seccion; no monta Mault ni consulta sus datos.
+Entrar en MAULT no carga stock/ventas/claims/catalogos de mantenimiento. El
+refresco del encabezado actualiza el panel, conservando el bloqueo de acciones.
+El polling/foco actualiza estado y listado sin borrar borradores, vista previa ni
+confirmaciones. Una identidad remota distinta revoca la confirmacion manual de
+imagen. Descartar cambios es una accion explicita.
+Roles ajenos a admin no montan el panel; backend mantiene su autorizacion.
+
+Tres apartados: Cargar stock, Cartas y estados, Conexion y colecciones. El
+listado tiene scroll interno y paginacion completa; los filtros/totales siguen
+siendo globales. Se explica que estar en Mault no significa estar en stock;
+Ya estaban en Mault corresponde a baseline, sin ingreso automatico del historico.
+Se explica el limite vigente de tres copias por carga y que requieren ficha y
+precio existentes. Cada bloqueo de la revision indica el siguiente paso.
+La vista previa mantiene fingerprint/item esperado y confirmacion explicita.
+Cambiar seleccion revoca la confirmacion de condicion y la vista previa.
+
+Las opciones de autoImport y precio inicial quedan en un desplegable avanzado;
+no cambian por navegar, refrescar, traer listado ni revisar. Los valores guardados
+se conservan al guardar otras opciones. No se activa worker, no se cambian precios
+reales ni se ingresan cartas como QA. Las secciones inferiores describen el
+contrato y la implementacion previa, ahora disponibles dentro de MAULT.
+
 Issue #43, sin OP. Solicitado el 05/12/2026. Base main/produccion 40e56b7.
 Responsable Codex en worktree claim-exports-labels, rama codex/mault-simple-panel.
 Alcance: panel Mault, helpers de muestra/lectura y rutas privadas Mault.
