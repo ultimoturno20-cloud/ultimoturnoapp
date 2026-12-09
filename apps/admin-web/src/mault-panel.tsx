@@ -37,7 +37,7 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
     const result=await request<Status>("/integrations/mault/status");
     if(!mounted.current)return;
     setStatus(result);
-    if(loadDraft){setDraft(result.config);setVersion(result.version);setTagTexts({});}
+    if(loadDraft||!status){setDraft(result.config);setVersion(result.version);setTagTexts({});}
     const next=await request<Page>(`/integrations/mault/preview?status=${filter}&offset=${offset}`);
     if(mounted.current)setPage(next);
   }
