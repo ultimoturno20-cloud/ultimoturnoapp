@@ -7,7 +7,7 @@ import path from "node:path";
 import { createOperationalDatabase, getDefaultOperationalUser, upsertInventoryItem, createSale, completeReservationSale,
   cancelReservationSale, addInventoryStock, createManagedUser, createClaimSession,
   previewAvailableStockReset, backupAvailableStockReset, applyAvailableStockReset, resetInventoryStock,
-  getMaultConnection, createReseller, assignResellerStock } from "./index.js";
+  getMaultConnection, createReseller, assignResellerStock, assignOrderToReseller, createResellerOrder } from "./index.js";
 
 async function fixture() {
   const db = await createOperationalDatabase({ driver: "pglite", dataDir: await mkdtemp(path.join(tmpdir(), "ut-available-reset-")) });
@@ -108,12 +108,11 @@ test("Mault and reseller blockers; folder/no-sale conservation; a failed write r
     const reseller = await createReseller(db, { displayName: "Reset reseller QA", email: "reset-reseller@qa.test", password: "reset-reseller-qa-123", commissionPercent: 10 }, actor);
     await assignResellerStock(db, reseller.reseller.userId, item.id, 1, actor);
     assert.ok((await previewAvailableStockReset(db, actor)).blockers.some(b => b.code === "reseller_assignment"));
-    await db.query("update reseller_stock_assignments set quantity_returned=quantity_assigned where business_id=$1", [actor.businessId]);
     const folder = await upsertInventoryItem(db, { sku: "FOLDER-RESET-QA", name: "Carpeta QA", expansion: "QA", number: "F", language: "EN", condition: "NM", finish: "normal", quantityOnHand: 1, quantityReserved: 0, priceArs: 1000, itemKind: "folder", inventoryStatus: "not_for_sale" }, actor);
     await db.query(`insert into inventory_folder_entries(id,business_id,inventory_item_id,entry_key,name,quantity)
       values($1,$2,$3,'qa','Contenido QA',2)`, [crypto.randomUUID(), actor.businessId, folder.id]);
     const content = JSON.stringify((await db.query("select * from inventory_folder_entries")).rows);
-    const preview = await previewAvailableStockReset(db, actor); assert.equal(preview.blockers.length, 0);
+    const preview = await previewAvailableStockReset(db, actor, true); assert.equal(preview.blockers.length, 0);
     const b = await backupAvailableStockReset(db, actor, preview);
     const input = { previewId: preview.previewId, snapshotHash: preview.snapshotHash, backupReceipt: b.backupReceipt, requestId: crypto.randomUUID(), confirmation: "REINICIAR STOCK DISPONIBLE" as const };
     await db.exec(`create function reject_reset_qa() returns trigger language plpgsql as $$ begin raise exception 'QA write failure'; end $$;
@@ -122,9 +121,62 @@ test("Mault and reseller blockers; folder/no-sale conservation; a failed write r
     assert.equal((await db.query("select * from inventory_movements where reference_type='available_reset'")).rows.length, 0);
     assert.equal((await db.query("select * from audit_log where action='inventory.reset_available'")).rows.length, 0);
     assert.equal((await db.query("select * from idempotency_keys where action='available-reset-apply'")).rows.length, 0);
+    assert.equal((await db.query<{ quantity_returned: number }>("select quantity_returned from reseller_stock_assignments where inventory_item_id=$1", [item.id])).rows[0].quantity_returned, 0);
+    assert.equal((await db.query("select * from reseller_stock_events where reference_type='available_reset'")).rows.length, 0);
     await db.exec("drop trigger reject_reset_qa on inventory_items; drop function reject_reset_qa()");
     await applyAvailableStockReset(db, actor, input);
     assert.equal(JSON.stringify((await db.query("select * from inventory_folder_entries")).rows), content);
     assert.deepEqual((await db.query("select quantity_on_hand,inventory_status from inventory_items where id=$1", [folder.id])).rows[0], { quantity_on_hand: 0, inventory_status: "not_for_sale" });
+    assert.equal((await db.query<{ quantity_returned: number }>("select quantity_returned from reseller_stock_assignments where inventory_item_id=$1", [item.id])).rows[0].quantity_returned, 1);
+  } finally { await db.close(); }
+});
+
+test("retirement covers all resellers in scope, backs up counters and rejects equal-balance identity changes", async () => {
+  const { db, actor, item } = await fixture();
+  try {
+    const users = [];
+    for (const n of [1, 2]) users.push(await createReseller(db, { displayName: `Baja QA ${n}`, email: `baja-${n}@qa.test`, password: "baja-qa-isolated-123", commissionPercent: 20 }, actor));
+    await assignResellerStock(db, users[0].reseller.userId, item.id, 3, actor);
+    await assignResellerStock(db, users[1].reseller.userId, item.id, 2, actor);
+    const owner = await createManagedUser(db, { displayName: "Baja owner QA", email: "baja-owner@qa.test", password: "baja-owner-qa-123", role: "stock_owner" }, actor);
+    const owned = await addInventoryStock(db, { name: "Fuera del alcance QA", expansion: "QA", number: "99", language: "EN", condition: "NM", finish: "normal", quantityOnHand: 4, priceArs: 800, ownerUserId: owner.id }, actor);
+    await assignResellerStock(db, users[0].reseller.userId, owned.id, 1, actor);
+    await createSale(db, { customerName: "Paquete central QA", saleType: "reservation", channel: "claim", lines: [{ inventoryItemId: item.id, quantity: 2, unitPriceArs: 900 }] }, actor);
+    const unchanged = async () => JSON.stringify(await Promise.all(["app_users", "reseller_profiles", "sales", "sale_items", "reservations", "current_prices", "reseller_sales", "reseller_settlements"].map(async t => (await db.query(`select * from ${t} order by ${t === "current_prices" ? "inventory_item_id" : t === "reseller_profiles" ? "user_id" : "id"}`)).rows)));
+    const before = await unchanged();
+    assert.ok((await previewAvailableStockReset(db, actor)).blockers.some(b => b.code === "reseller_assignment"));
+    const p = await previewAvailableStockReset(db, actor, true);
+    assert.equal(p.blockers.length, 0); assert.deepEqual(p.resellerRetirement, { assignments: 2, resellers: 2, units: 5 });
+    const b = await backupAvailableStockReset(db, actor, p);
+    assert.equal(b.backup.resellerAssignmentsBefore?.length, 2);
+    assert.ok(b.backup.resellerAssignmentsBefore?.every(a => a.quantityReturned === 0 && a.quantitySold === 0));
+    await db.query("update reseller_stock_assignments set quantity_assigned=quantity_assigned+1,quantity_returned=quantity_returned+1 where inventory_item_id=$1 and reseller_user_id=$2", [item.id, users[0].reseller.userId]);
+    await assert.rejects(backupAvailableStockReset(db, actor, p), /inventario cambio/);
+    const fresh = await previewAvailableStockReset(db, actor, true); const backup = await backupAvailableStockReset(db, actor, fresh);
+    const input = { previewId: fresh.previewId, snapshotHash: fresh.snapshotHash, backupReceipt: backup.backupReceipt, requestId: crypto.randomUUID(), confirmation: "REINICIAR STOCK DISPONIBLE" as const };
+    const r = await applyAvailableStockReset(db, actor, input); assert.equal(r.retiredResellerUnits, 5); assert.equal(r.retiredResellerAssignments, 2);
+    assert.deepEqual(await applyAvailableStockReset(db, actor, input), r);
+    assert.equal(await unchanged(), before);
+    assert.equal((await db.query("select * from reseller_stock_events where reference_type='available_reset'")).rows.length, 2);
+    assert.equal((await db.query("select * from reseller_stock_assignments where inventory_item_id=$1 and quantity_assigned>quantity_sold+quantity_returned", [item.id])).rows.length, 0);
+    assert.equal((await db.query<{ quantity_returned: number }>("select quantity_returned from reseller_stock_assignments where inventory_item_id=$1", [owned.id])).rows[0].quantity_returned, 0);
+  } finally { await db.close(); }
+});
+
+test("central assigned orders and pending portal orders block retirement without changing them", async () => {
+  const { db, actor, item } = await fixture();
+  try {
+    const user = await createReseller(db, { displayName: "Pedidos baja QA", email: "pedidos-baja@qa.test", password: "pedidos-baja-qa-123", commissionPercent: 10 }, actor);
+    const sale = await createSale(db, { customerName: "Pedido asignado QA", saleType: "reservation", channel: "claim", lines: [{ inventoryItemId: item.id, quantity: 2, unitPriceArs: 900 }] }, actor);
+    await assignOrderToReseller(db, sale.id, user.reseller.userId, actor);
+    const p = await previewAvailableStockReset(db, actor, true); assert.ok(p.blockers.some(b => b.code === "reseller_pending_order"));
+    const b = await backupAvailableStockReset(db, actor, p);
+    await assert.rejects(applyAvailableStockReset(db, actor, { previewId: p.previewId, snapshotHash: p.snapshotHash, backupReceipt: b.backupReceipt, requestId: crypto.randomUUID(), confirmation: "REINICIAR STOCK DISPONIBLE" }), /bloqueos/);
+    assert.equal((await db.query<{ status: string }>("select status from sales where id=$1", [sale.id])).rows[0].status, "pending");
+    await cancelReservationSale(db, sale.id, actor);
+    await assignResellerStock(db, user.reseller.userId, item.id, 2, actor);
+    await createResellerOrder(db, { customerName: "Portal QA", lines: [{ inventoryItemId: item.id, quantity: 1, unitPriceArs: 900 }] }, { ...actor, id: user.reseller.userId, roles: ["reseller"] });
+    const portal = await previewAvailableStockReset(db, actor, true); assert.ok(portal.blockers.some(b => b.code === "reseller_pending_order"));
+    assert.equal((await db.query("select * from reseller_stock_events where reference_type='available_reset'")).rows.length, 0);
   } finally { await db.close(); }
 });

@@ -22,7 +22,8 @@ async function locked<T>(db: PGlite, actor: AuthenticatedUser, work: (tx: PGlite
     await tx.exec("set local lock_timeout = '1500ms'");
     await tx.exec(`lock table idempotency_keys, inventory_items, reservations, sales, sale_items,
       claim_sessions, claim_cards, mault_connections, mault_copies, reseller_stock_assignments,
-      card_products, card_variants, current_prices, inventory_folder_entries, stock_read_snapshots
+      card_products, card_variants, current_prices, inventory_folder_entries, stock_read_snapshots,
+      reseller_orders, reseller_order_items, reseller_stock_events
       in access exclusive mode`);
     return work(tx);
   }).catch(error => {
@@ -35,9 +36,10 @@ type Item = { id: string; sku: string; name: string; expansion: string; card_num
   quantity_on_hand: number; quantity_reserved: number; active: boolean; updated_at: string };
 type Reservation = { id: string; inventory_item_id: string; external_cart_id: string | null; quantity: number; status: string };
 type Line = { id: string; sale_id: string; inventory_item_id: string | null; quantity: number; price_currency: string };
-type Sale = { id: string; sale_type: string; status: string };
+type Sale = { id: string; sale_type: string; status: string; assigned_reseller_user_id: string | null };
+type Assignment = { id: string; reseller_user_id: string; inventory_item_id: string; quantity_assigned: number; quantity_sold: number; quantity_returned: number; updated_at: string };
 
-async function snapshot(tx: PGlite, actor: AuthenticatedUser) {
+async function snapshot(tx: PGlite, actor: AuthenticatedUser, retire = false) {
   const business = [actor.businessId];
   const items = (await tx.query<Item>(`select ii.*, p.name,p.expansion,p.card_number,
     to_jsonb(p) as product_snapshot,to_jsonb(v) as variant_snapshot,to_jsonb(cp) as price_snapshot
@@ -46,15 +48,16 @@ async function snapshot(tx: PGlite, actor: AuthenticatedUser) {
     left join current_prices cp on cp.inventory_item_id=ii.id
     where ii.business_id=$1 and ii.owner_user_id is null order by ii.id`, business)).rows;
   const reservations = (await tx.query<Reservation>("select * from reservations where business_id=$1 order by id", business)).rows;
-  const sales = (await tx.query<Sale>(`select id,sale_type,status,total_ars,total_usd,completed_at,cancelled_at
+  const sales = (await tx.query<Sale>(`select id,sale_type,status,assigned_reseller_user_id,total_ars,total_usd,completed_at,cancelled_at
     from sales where business_id=$1 order by id`, business)).rows;
   const lines = (await tx.query<Line>("select * from sale_items where business_id=$1 order by id", business)).rows;
   const claims = (await tx.query<{ id: string; status: string }>("select id,status,updated_at,closed_sale_ids from claim_sessions where business_id=$1 order by id", business)).rows;
   const mault = (await tx.query<{ config: { autoImport?: boolean }; lease_until: string | null }>(
     "select config,version,lease_until from mault_connections where business_id=$1 order by business_id", business)).rows;
-  const assigned = (await tx.query<{ inventory_item_id: string; remaining: string }>(`select inventory_item_id,
-    sum(greatest(0,quantity_assigned-quantity_sold-quantity_returned))::text as remaining
-    from reseller_stock_assignments where business_id=$1 group by inventory_item_id order by inventory_item_id`, business)).rows;
+  const assigned = (await tx.query<Assignment>("select * from reseller_stock_assignments where business_id=$1 order by id", business)).rows;
+  const resellerOrders = (await tx.query<{ id: string; status: string; reseller_user_id: string }>("select id,status,reseller_user_id from reseller_orders where business_id=$1 order by id", business)).rows;
+  const resellerLines = (await tx.query<{ order_id: string; inventory_item_id: string }>("select * from reseller_order_items where business_id=$1 order by id", business)).rows;
+  const resellerEvents = (await tx.query("select id,reseller_user_id,inventory_item_id,event_type,quantity,reference_type,reference_id from reseller_stock_events where business_id=$1 order by id", business)).rows;
   const folders = (await tx.query("select * from inventory_folder_entries where business_id=$1 order by id", business)).rows;
   const blockers: AvailableStockResetPreview["blockers"] = [];
   if (claims.some(c => !["closed", "archived"].includes(c.status))) blockers.push({ code: "active_claim", message: "Hay un claim abierto. Cerralo antes de reiniciar el disponible." });
@@ -62,6 +65,17 @@ async function snapshot(tx: PGlite, actor: AuthenticatedUser) {
   if (mault.some(m => m.lease_until && new Date(m.lease_until).getTime() > Date.now())) blockers.push({ code: "mault_intake_in_progress", message: "Mault esta trabajando. Espera a que termine y prepara otra vista previa." });
   const scope = new Set(items.filter(i => i.active).map(i => i.id));
   const pending = new Set(sales.filter(s => s.sale_type === "reservation" && ["pending", "packed"].includes(s.status)).map(s => s.id));
+  const retirement = assigned.filter(a => scope.has(a.inventory_item_id) && a.quantity_assigned > a.quantity_sold + a.quantity_returned).map(a => ({
+    assignmentId: a.id, resellerUserId: a.reseller_user_id, inventoryItemId: a.inventory_item_id,
+    quantityAssigned: Number(a.quantity_assigned), quantitySold: Number(a.quantity_sold), quantityReturned: Number(a.quantity_returned),
+    unitsToRetire: Number(a.quantity_assigned) - Number(a.quantity_sold) - Number(a.quantity_returned), updatedAt: String(a.updated_at)
+  }));
+  const pendingAssigned = new Set(sales.filter(s => pending.has(s.id) && s.assigned_reseller_user_id).map(s => s.id));
+  const pendingPortal = new Set(resellerOrders.filter(o => o.status === "pending").map(o => o.id));
+  if ((retire && lines.some(l => l.inventory_item_id && scope.has(l.inventory_item_id) && pendingAssigned.has(l.sale_id)))
+    || resellerLines.some(l => scope.has(l.inventory_item_id) && pendingPortal.has(l.order_id))) {
+    blockers.push({ code: "reseller_pending_order", message: "Hay pedidos pendientes de revendedores que usan este stock. No se pueden retirar sus asignaciones sin afectar esos pedidos; revisalos en Ordenes y Revendedores." });
+  }
   const expected = new Map<string, number>();
   const observed = new Map<string, number>();
   const sum = (map: Map<string, number>, key: string, quantity: number) => map.set(key, (map.get(key) || 0) + Number(quantity));
@@ -83,7 +97,7 @@ async function snapshot(tx: PGlite, actor: AuthenticatedUser) {
     try { quantities = availableStockResetQuantities(Number(item.quantity_on_hand), Number(item.quantity_reserved), protectedUnits); }
     catch { mismatched.add(item.id); }
     if (mismatched.has(item.id)) blockers.push({ code: "reservation_mismatch", inventoryItemId: item.id, message: `${item.sku}: las cantidades y reservas no coinciden con las ordenes. Hace falta conciliarlas.` });
-    if (assigned.some(a => a.inventory_item_id === item.id && Number(a.remaining) > 0)) blockers.push({ code: "reseller_assignment", inventoryItemId: item.id, message: `${item.sku}: tiene unidades asignadas a revendedores.` });
+    if (!retire && retirement.some(a => a.inventoryItemId === item.id)) blockers.push({ code: "reseller_assignment", inventoryItemId: item.id, message: `${item.sku}: tiene unidades asignadas a revendedores.` });
     rows.push({ inventoryItemId: item.id, sku: item.sku, name: item.name, expansion: item.expansion, cardNumber: item.card_number,
       quantityOnHand: Number(item.quantity_on_hand), quantityReserved: Number(item.quantity_reserved), protectedUnits, ...quantities });
   }
@@ -91,7 +105,9 @@ async function snapshot(tx: PGlite, actor: AuthenticatedUser) {
     unitsOnHand: rows.reduce((s, r) => s + r.quantityOnHand, 0), protectedUnits: rows.reduce((s, r) => s + r.protectedUnits, 0),
     unitsToRemove: rows.reduce((s, r) => s + r.unitsToRemove, 0) };
   if (!Object.values(totals).every(Number.isSafeInteger)) fail("Los totales exceden el limite seguro.");
-  return { items, rows, blockers, totals, hash: digest({ items, reservations, sales, lines, claims, mault, assigned, folders }) };
+  const resellerRetirement = { assignments: retirement.length, resellers: new Set(retirement.map(a => a.resellerUserId)).size, units: retirement.reduce((sum, a) => sum + a.unitsToRetire, 0) };
+  if (!Number.isSafeInteger(resellerRetirement.units)) fail("Los totales de asignaciones exceden el limite seguro.");
+  return { items, rows, blockers, totals, retirement, resellerRetirement, hash: digest({ items, reservations, sales, lines, claims, mault, assigned, folders, resellerOrders, resellerLines, resellerEvents, retire }) };
 }
 
 type Stored = { actorId: string; preview: AvailableStockResetPreview };
@@ -111,17 +127,19 @@ async function validatePreview(tx: PGlite, actor: AuthenticatedUser, previewId: 
   const data = record?.response_payload as Stored | undefined;
   if (!data || data.actorId !== actor.id || data.preview.snapshotHash !== hash) fail("La vista previa no corresponde a esta sesion. Prepara otra.");
   if (Date.parse(data.preview.expiresAt) <= Date.now()) fail("La vista previa vencio. Prepara otra y descarga el respaldo nuevamente.");
-  const current = await snapshot(tx, actor);
+  const current = await snapshot(tx, actor, data.preview.retireResellerAssignments === true);
   if (current.hash !== hash) fail("El inventario cambio. Prepara otra vista previa y otro respaldo.");
   return { ...current, preview: data.preview };
 }
 
-export async function previewAvailableStockReset(db: PGlite, actor: AuthenticatedUser): Promise<AvailableStockResetPreview> {
+export async function previewAvailableStockReset(db: PGlite, actor: AuthenticatedUser, retireResellerAssignments = false): Promise<AvailableStockResetPreview> {
+  if (typeof retireResellerAssignments !== "boolean") fail("Opcion de asignaciones invalida.", 400);
   return locked(db, actor, async tx => {
-    const state = await snapshot(tx, actor);
+    const state = await snapshot(tx, actor, retireResellerAssignments);
     const preview: AvailableStockResetPreview = { version: 1, businessId: actor.businessId, scope: "central_active_inventory",
       previewId: crypto.randomUUID(), snapshotHash: state.hash, generatedAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 15 * 60000).toISOString(), rows: state.rows, totals: state.totals, blockers: state.blockers };
+      expiresAt: new Date(Date.now() + 15 * 60000).toISOString(), rows: state.rows, totals: state.totals, blockers: state.blockers,
+      ...(retireResellerAssignments ? { retireResellerAssignments: true, resellerRetirement: state.resellerRetirement } : {}) };
     await save(tx, actor, `available-reset-preview:${preview.previewId}`, "available-reset-preview", state.hash, { actorId: actor.id, preview });
     return preview;
   });
@@ -138,6 +156,7 @@ export async function backupAvailableStockReset(db: PGlite, actor: Authenticated
     const backup: AvailableStockResetBackup = { version: 1, preview: state.preview, recoveryRows: state.rows.map(row => ({
       inventoryItemId: row.inventoryItemId, quantityOnHandBefore: row.quantityOnHand, quantityReservedBefore: row.quantityReserved,
       quantityOnHandAfter: row.quantityOnHandAfter, updatedAtBefore: String(state.items.find(i => i.id === row.inventoryItemId)!.updated_at) })) };
+    if (state.preview.retireResellerAssignments) backup.resellerAssignmentsBefore = state.retirement;
     return { backup, backupReceipt };
   });
 }
@@ -158,6 +177,15 @@ export async function applyAvailableStockReset(db: PGlite, actor: AuthenticatedU
     const backup = record?.response_payload as { actorId: string; previewId: string } | undefined;
     if (!backup || backup.actorId !== actor.id || backup.previewId !== input.previewId || record?.request_hash !== state.hash) fail("El respaldo no corresponde a esta vista previa.");
     if (state.blockers.length) fail("Hay bloqueos pendientes. No se modifico el stock.");
+    if (state.preview.retireResellerAssignments) {
+      await tx.query(`update reseller_stock_assignments a set quantity_returned=a.quantity_returned+r.units,updated_at=clock_timestamp()
+        from jsonb_to_recordset($2::jsonb) as r(id uuid,units integer)
+        where a.business_id=$1 and a.id=r.id`, [actor.businessId, JSON.stringify(state.retirement.map(a => ({ id: a.assignmentId, units: a.unitsToRetire })))]);
+      await tx.query(`insert into reseller_stock_events(id,business_id,reseller_user_id,inventory_item_id,event_type,quantity,reference_type,reference_id,note,created_by)
+        select r.id,$1,r.reseller,r.item,'return',r.units,'available_reset',$2,'Baja de asignaciones al reiniciar stock disponible',$3
+        from jsonb_to_recordset($4::jsonb) as r(id uuid,reseller uuid,item uuid,units integer)`, [actor.businessId, input.requestId, actor.id,
+        JSON.stringify(state.retirement.map(a => ({ id: crypto.randomUUID(), reseller: a.resellerUserId, item: a.inventoryItemId, units: a.unitsToRetire })))]);
+    }
     const changes = state.rows.filter(r => r.unitsToRemove > 0).map(r => ({ id: crypto.randomUUID(), item: r.inventoryItemId, delta: -r.unitsToRemove }));
     await tx.query(`insert into inventory_movements(id,business_id,inventory_item_id,movement_type,quantity_delta,
       reference_type,reference_id,idempotency_key,note,created_by)
@@ -168,10 +196,11 @@ export async function applyAvailableStockReset(db: PGlite, actor: AuthenticatedU
     await tx.query(`update inventory_items set quantity_on_hand=quantity_reserved,updated_at=clock_timestamp()
       where business_id=$1 and owner_user_id is null and active=true and quantity_on_hand>quantity_reserved`, [actor.businessId]);
     const receipt: AvailableStockResetReceipt = { requestId: input.requestId, previewId: input.previewId, snapshotHash: input.snapshotHash,
-      appliedAt: new Date().toISOString(), itemsChanged: state.totals.itemsToChange, unitsRemoved: state.totals.unitsToRemove, protectedUnits: state.totals.protectedUnits };
+      appliedAt: new Date().toISOString(), itemsChanged: state.totals.itemsToChange, unitsRemoved: state.totals.unitsToRemove, protectedUnits: state.totals.protectedUnits,
+      ...(state.preview.retireResellerAssignments ? { retiredResellerAssignments: state.resellerRetirement.assignments, retiredResellerUnits: state.resellerRetirement.units } : {}) };
     await tx.query(`insert into audit_log(id,business_id,actor_user_id,action,entity_type,entity_id,before_data,after_data)
       values($1,$2,$3,'inventory.reset_available','inventory',$4,$5::jsonb,$6::jsonb)`, [crypto.randomUUID(), actor.businessId,
-      actor.id, input.requestId, JSON.stringify(state.rows), JSON.stringify(receipt)]);
+      actor.id, input.requestId, JSON.stringify(state.preview.retireResellerAssignments ? { inventory: state.rows, resellerAssignments: state.retirement } : state.rows), JSON.stringify(receipt)]);
     await tx.query("update stock_read_snapshots set refreshed_at='1970-01-01'::timestamptz,refresh_started_at=null where business_id=$1", [actor.businessId]);
     await save(tx, actor, key, "available-reset-apply", requestHash, receipt);
     return receipt;
