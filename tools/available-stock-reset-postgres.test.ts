@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import type { PGlite } from "@electric-sql/pglite";
 import { createOperationalDatabase, getDefaultOperationalUser, addInventoryStock, createSale,
-  previewAvailableStockReset, backupAvailableStockReset, applyAvailableStockReset } from "../packages/db/dist/index.js";
+  previewAvailableStockReset, backupAvailableStockReset, applyAvailableStockReset, createReseller, assignResellerStock, createResellerOrder } from "../packages/db/dist/index.js";
 
 // Deliberately outside the normal test glob. Only the disposable CI service
 // supplies this URL; never falls back to DATABASE_URL or operational settings.
@@ -54,8 +54,8 @@ test("PostgreSQL reset serializes ordinary intake reads before and during the re
     const card = { name: "Concurrent QA", expansion: "QA", number: "001", language: "EN", condition: "NM", finish: "normal", priceArs: 1200 };
     const item = await addInventoryStock(reset, { ...card, quantityOnHand: 12 }, actor);
     await createSale(reset, { customerName: "Pack QA", saleType: "reservation", channel: "claim", lines: [{ inventoryItemId: item.id, quantity: 3, unitPriceArs: 900 }] }, actor);
-    async function input() {
-      const p = await previewAvailableStockReset(reset, actor); const b = await backupAvailableStockReset(reset, actor, p);
+    async function input(retire = false) {
+      const p = await previewAvailableStockReset(reset, actor, retire); const b = await backupAvailableStockReset(reset, actor, p);
       return { previewId: p.previewId, snapshotHash: p.snapshotHash, backupReceipt: b.backupReceipt, requestId: crypto.randomUUID(), confirmation: "REINICIAR STOCK DISPONIBLE" as const };
     }
     const first = await input();
@@ -86,5 +86,20 @@ test("PostgreSQL reset serializes ordinary intake reads before and during the re
     held.release(); await waiting; held.restore();
     assert.equal((await monitor.query("select * from inventory_movements where reference_type='available_reset'")).rows.length, 1);
     assert.deepEqual((await monitor.query("select quantity_on_hand,quantity_reserved from inventory_items where id=$1", [item.id])).rows[0], { quantity_on_hand: 5, quantity_reserved: 3 });
+    const reseller = await createReseller(reset, { displayName: "Concurrent reseller QA", email: "concurrent-reseller@qa.test", password: "concurrent-reseller-qa-123", commissionPercent: 10 }, actor);
+    await assignResellerStock(reset, reseller.reseller.userId, item.id, 2, actor);
+    const retirement = await input(true);
+    const holdReset = pauseNextRead(reset);
+    const retiring = applyAvailableStockReset(reset, actor, retirement);
+    await holdReset.ready;
+    const portalOrder = createResellerOrder(writer, { customerName: "Concurrent portal QA", lines: [{ inventoryItemId: item.id, quantity: 1, unitPriceArs: 1200 }] }, { ...actor, id: reseller.reseller.userId, roles: ["reseller"] })
+      .then(value => ({ value, error: null }), error => ({ value: null, error }));
+    await blocked("reset-qa-writer", "AccessShareLock"); holdReset.release();
+    const retirementReceipt = await retiring; holdReset.restore();
+    assert.equal(retirementReceipt.retiredResellerUnits, 2);
+    assert.match(String((await portalOrder).error?.message), /pedido supera/);
+    assert.equal((await monitor.query("select * from reseller_orders where status='pending'")).rows.length, 0);
+    assert.equal((await monitor.query("select * from reseller_stock_events where reference_type='available_reset'")).rows.length, 1);
+    assert.deepEqual((await monitor.query("select quantity_on_hand,quantity_reserved from inventory_items where id=$1", [item.id])).rows[0], { quantity_on_hand: 3, quantity_reserved: 3 });
   } finally { releases.forEach(release => release()); await Promise.allSettled([reset.close(), writer.close(), monitor.close()]); }
 });

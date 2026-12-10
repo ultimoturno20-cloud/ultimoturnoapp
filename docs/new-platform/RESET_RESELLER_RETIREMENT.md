@@ -45,3 +45,26 @@ de asignaciones con saldo igual, bloqueos por ambas clases de pedidos pendientes
 rollback forzado/retry, HTTP auth/body y QA UI cinco anchos. Extender regresion
 PostgreSQL efimera de CI para alta concurrente de pedidos. Gate y revision
 cruzada antes de integrar consumidores; no usar produccion como QA.
+
+## Implementacion
+
+Contrato60 integrado en7385763 antes de consumidores. Rama de implementacion
+codex/reset-reseller-retirement. Snapshot incorpora filas completas de
+asignaciones, pedidos del portal y eventos; locks cubren las tres tablas.
+Devoluciones por lote y eventos return con referencia available_reset se
+registran junto con stock, auditoria antes/despues y recibo idempotente.
+No doble conteo: unidades devueltas de consignacion no se suman al stock fisico.
+
+Un pedido pendiente del portal bloquea tambien el modo sin baja: no se permite
+sortear esa proteccion quitando el checkbox si un saldo fue devuelto antes por
+una operacion antigua. Las reservas centrales no asignadas siguen conservadas.
+
+Pruebas aisladas: varios revendedores, preservacion exacta de cuentas, pagos,
+precios y reservas; propietario fuera del alcance; cambio de identidad con
+igual saldo; respaldo y retry; ambas clases de pedidos y rollback forzado.
+HTTP verifica flagbooleano y rechaza inyectarlo en apply. Chrome prueba opcion
+activada/desactivada en cinco anchos y descarte de backup/confirmacion al cambiar.
+Regresion PG efimera extiende el caso de reset retenido: pedido concurrente espera
+el lock y luego se rechaza al no quedar asignacion; no crea un pedido huerfano.
+Resultados completos se registran en el PR. Ninguna operacion real forma parte
+de QA; la baja real sucede solo al confirmar la nueva preview con su respaldo.

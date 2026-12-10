@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createServer } from "node:http";
-import { createOperationalDatabase, getDefaultOperationalUser, createManagedUser, addInventoryStock, createSale } from "@ultimoturno/db";
+import { createOperationalDatabase, getDefaultOperationalUser, createManagedUser, addInventoryStock, createSale, createReseller, assignResellerStock } from "@ultimoturno/db";
 import type { AvailableStockResetPreview, AvailableStockResetBackup } from "@ultimoturno/domain";
 
 test("reset HTTP requires a real admin, backup and fresh preview; keeps package prices and rejects legacy", async t => {
@@ -21,6 +21,8 @@ test("reset HTTP requires a real admin, backup and fresh preview; keeps package 
       displayName: `Reset HTTP QA ${role}`, email: `reset-${role}@qa.test`, password: "reset-http-isolated-123", role }, actor);
     const item = await addInventoryStock(db, { name: "HTTP carta QA", expansion: "QA", number: "10", language: "EN", condition: "NM", finish: "normal", quantityOnHand: 8, priceArs: 1100.25 }, actor);
     await createSale(db, { customerName: "HTTP paquete QA", saleType: "reservation", channel: "claim", lines: [{ inventoryItemId: item.id, quantity: 2, unitPriceArs: 900 }] }, actor);
+    const reseller = await createReseller(db, { displayName: "Baja HTTP QA", email: "baja-http@qa.test", password: "baja-http-qa-123", commissionPercent: 10 }, actor);
+    await assignResellerStock(db, reseller.reseller.userId, item.id, 3, actor);
   } finally { await db.close(); }
   const { handleRequest } = await import("./server.js");
   const server = createServer((req, res) => { void handleRequest(req, res); });
@@ -37,19 +39,24 @@ test("reset HTTP requires a real admin, backup and fresh preview; keeps package 
   assert.equal((await post("preview", {}, "")).status, 401);
   assert.equal((await post("preview", {}, owner)).status, 403);
   assert.equal((await fetch(origin + "/inventory/available-reset/preview", { method: "POST", headers: { "X-Access-Key": "reset-isolated-only" } })).status, 401);
-  for (const body of [null, [], { businessId: crypto.randomUUID() }, { ownerUserId: crypto.randomUUID() }]) assert.equal((await post("preview", body)).status, 400);
+  for (const body of [null, [], { businessId: crypto.randomUUID() }, { ownerUserId: crypto.randomUUID() }, { retireResellerAssignments: "true" }]) assert.equal((await post("preview", body)).status, 400);
   assert.equal((await fetch(origin + "/inventory/available-reset/preview", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: "{" })).status, 400);
-  const previewResponse = await post("preview"); assert.equal(previewResponse.status, 200);
+  const ordinary = await (await post("preview")).json() as AvailableStockResetPreview;
+  assert.ok(ordinary.blockers.some(b => b.code === "reseller_assignment"));
+  const previewResponse = await post("preview", { retireResellerAssignments: true }); assert.equal(previewResponse.status, 200);
   assert.match(previewResponse.headers.get("cache-control") || "", /no-store/);
   const p = await previewResponse.json() as AvailableStockResetPreview;
   assert.equal(p.blockers.length, 0); assert.equal(p.totals.protectedUnits, 2); assert.equal(p.totals.unitsToRemove, 6);
+  assert.equal(p.resellerRetirement?.units, 3);
   const backupResponse = await post("backup", { previewId: p.previewId, snapshotHash: p.snapshotHash });
   assert.equal(backupResponse.status, 200);
   const b = await backupResponse.json() as { backup: AvailableStockResetBackup; backupReceipt: string };
   assert.equal(JSON.stringify(b.backup).includes("HTTP paquete QA"), false);
+  assert.equal(b.backup.resellerAssignmentsBefore?.[0].unitsToRetire, 3);
   const input = { previewId: p.previewId, snapshotHash: p.snapshotHash, backupReceipt: b.backupReceipt, requestId: crypto.randomUUID(), confirmation: "REINICIAR STOCK DISPONIBLE" };
   assert.equal((await post("apply", { ...input, backupReceipt: "f".repeat(64) })).status, 409);
   assert.equal((await post("apply", { ...input, confirmation: "RESET INVENTARIO" })).status, 400);
+  assert.equal((await post("apply", { ...input, retireResellerAssignments: true })).status, 400);
   const applied = await post("apply", input); assert.equal(applied.status, 200);
   const receipt = await applied.json(); assert.deepEqual(await (await post("apply", input)).json(), receipt);
   assert.equal((await post("apply", { ...input, requestId: crypto.randomUUID() })).status, 409);

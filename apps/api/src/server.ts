@@ -4591,14 +4591,15 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
         if (error instanceof SyntaxError) throw Object.assign(new Error("Datos del reinicio invalidos."), { statusCode: 400 });
         throw error;
       });
-      const allowed = action === "preview" ? [] : action === "backup" ? ["previewId", "snapshotHash"]
+      const allowed = action === "preview" ? ["retireResellerAssignments"] : action === "backup" ? ["previewId", "snapshotHash"]
         : action === "apply" ? ["previewId", "snapshotHash", "backupReceipt", "requestId", "confirmation"] : null;
       if (!allowed) { sendJson(response, 404, { error: "Accion desconocida." }); return; }
       if (!body || Array.isArray(body) || typeof body !== "object" || Object.keys(body).some(k => !allowed.includes(k))
-        || allowed.some(k => typeof body[k] !== "string") || (action !== "preview" && !/^[a-f0-9]{64}$/.test(String(body.snapshotHash)))) {
+        || (action === "preview" ? (body.retireResellerAssignments !== undefined && typeof body.retireResellerAssignments !== "boolean")
+          : allowed.some(k => typeof body[k] !== "string")) || (action !== "preview" && !/^[a-f0-9]{64}$/.test(String(body.snapshotHash)))) {
         sendJson(response, 400, { error: "Datos del reinicio invalidos." }); return;
       }
-      if (action === "preview") sendJson(response, 200, await previewAvailableStockReset(db, sessionUser));
+      if (action === "preview") sendJson(response, 200, await previewAvailableStockReset(db, sessionUser, body.retireResellerAssignments === true));
       else if (action === "backup") sendJson(response, 200, await backupAvailableStockReset(db, sessionUser, body as { previewId: string; snapshotHash: string }));
       else {
         const receipt = await applyAvailableStockReset(db, sessionUser, body as AvailableStockResetApplyInput);
