@@ -34,7 +34,7 @@ export function AvailableStockResetPanel({ request, onApplied }: { request: Requ
   }
   async function prepare() {
     setPreview(null); setReceipt(""); setSaved(false); setOffered(false); setConfirmation(""); setResult(null); requestId.current = ""; attemptedInput.current = null;
-    const next = await request<AvailableStockResetPreview>("/inventory/available-reset/preview", { method: "POST", body: retireResellers ? { retireResellerAssignments: true } : {} });
+    const next = await request<AvailableStockResetPreview>("/inventory/available-reset/preview", { method: "POST", body: retireResellers ? { retireResellerAssignments: true, cancelPendingResellerPortalOrders: true } : {} });
     setPreview(next); heading.current?.focus();
   }
   async function download() {
@@ -69,12 +69,12 @@ export function AvailableStockResetPanel({ request, onApplied }: { request: Requ
   }
   return <section className="available-stock-reset" aria-label="Reiniciar stock disponible">
     <h3 ref={heading} tabIndex={-1}>Reiniciar stock disponible</h3>
-    <p>Retira las unidades libres del inventario central. Conserva las reservas de los paquetes, las ordenes, pagos, cartas, imagenes y precios.</p>
+    <p>Retira las unidades libres del inventario central. Conserva las reservas de los paquetes, las ordenes directas, pagos, cartas, imagenes y precios.</p>
     <p>Los paquetes ya separados no se vuelven a escanear. La importacion automatica de Mault debe seguir apagada.</p>
     <label className="available-reset-check"><input type="checkbox" checked={retireResellers} disabled={Boolean(busy) || Boolean(attemptedInput.current)} onChange={event => {
       setRetireResellers(event.target.checked); setPreview(null); setReceipt(""); setSaved(false); setOffered(false); setConfirmation(""); setError(""); setResult(null);
-    }} />Dar de baja las asignaciones de todos los revendedores</label>
-    <p>Con esa opcion se retiran sus saldos de stock central. Las cuentas y ventas anteriores se conservan. Los pedidos pendientes de revendedores requieren revision antes de retirar sus asignaciones.</p>
+    }} />Dar de baja las asignaciones de todos los revendedores y cancelar sus pedidos pendientes del antiguo portal</label>
+    <p>Al confirmar el reinicio, se retiran sus saldos de stock central y se cancelan los pedidos del antiguo portal que usan este stock y todavia no fueron pagados ni confirmados como venta. Quedan registrados en el historial. Las cuentas, ventas anteriores y ordenes directas se conservan.</p>
     <button type="button" className="secondary-action" disabled={Boolean(busy)} onClick={() => void run("preview", prepare)}>{busy === "preview" ? "Preparando..." : "Preparar vista previa"}</button>
     {preview ? <div>
       <dl><div><dt>Unidades actuales</dt><dd>{preview.totals.unitsOnHand.toLocaleString("es-AR")}</dd></div>
@@ -82,6 +82,8 @@ export function AvailableStockResetPanel({ request, onApplied }: { request: Requ
         <div><dt>Disponibles que se retiran</dt><dd>{preview.totals.unitsToRemove.toLocaleString("es-AR")}</dd></div></dl>
       <p>{preview.totals.itemsToChange} fichas cambiarian. La vista previa vence a las {new Date(preview.expiresAt).toLocaleTimeString("es-AR")}.</p>
       {preview.retireResellerAssignments && preview.resellerRetirement ? <p><strong>Baja de asignaciones:</strong> {preview.resellerRetirement.units} unidades en {preview.resellerRetirement.assignments} asignaciones de {preview.resellerRetirement.resellers} revendedores. Se incluyen en el respaldo y se retiran junto al disponible.</p> : null}
+      {preview.resellerPortalCancellation ? <div><p><strong>Pedidos del antiguo portal a cancelar:</strong> {preview.resellerPortalCancellation.orders} pedidos, con {preview.resellerPortalCancellation.units} unidades. Se incluyen en el respaldo y se cancelan al confirmar el reinicio.</p>
+        {preview.resellerPortalCancellation.orders ? <details><summary>Ver pedidos del portal a cancelar ({preview.resellerPortalCancellation.orders})</summary><ul>{preview.resellerPortalCancellation.orderIds.map(id => <li key={id}>{id}</li>)}</ul></details> : null}</div> : null}
       {preview.blockers.length ? <div role="alert"><strong>No se puede reiniciar:</strong><ul>{preview.blockers.map((b, i) => <li key={i}>{b.message}</li>)}</ul></div> : null}
       <details><summary>Ver todas las cartas ({preview.rows.length})</summary><div className="available-reset-rows" tabIndex={0} role="region" aria-label="Cartas del reinicio">
         {preview.rows.map(r => <p key={r.inventoryItemId}><strong>{r.name}</strong> · {r.expansion} · #{r.cardNumber} · {r.sku}<br />Actual: {r.quantityOnHand} · Reservado: {r.quantityReserved} · Retirar: {r.unitsToRemove} · Queda: {r.quantityOnHandAfter}</p>)}
@@ -92,9 +94,9 @@ export function AvailableStockResetPanel({ request, onApplied }: { request: Requ
       {offered ? <label className="available-reset-check"><input type="checkbox" disabled={Boolean(busy)} checked={saved} onChange={e => setSaved(e.target.checked)} />Confirmo que el archivo se descargo y lo guarde.</label> : null}
       {saved ? <p role="status">Respaldo guardado.</p> : null}
       <label>Para confirmar, escribi REINICIAR STOCK DISPONIBLE<input aria-label="Confirmacion del reinicio" value={confirmation} disabled={Boolean(busy) || Boolean(attemptedInput.current)} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label>
-      <button type="button" className="secondary-action danger-action" disabled={Boolean(busy) || (!attemptedInput.current && (expired || !saved || !receipt || Boolean(preview.blockers.length) || (!preview.totals.unitsToRemove && !preview.resellerRetirement?.units) || confirmation !== "REINICIAR STOCK DISPONIBLE"))} onClick={() => void run("apply", apply)}>{busy === "apply" ? "Procesando..." : attemptedInput.current ? "Reintentar la misma confirmacion" : "Reiniciar solo disponibles"}</button>
+      <button type="button" className="secondary-action danger-action" disabled={Boolean(busy) || (!attemptedInput.current && (expired || !saved || !receipt || Boolean(preview.blockers.length) || (!preview.totals.unitsToRemove && !preview.resellerRetirement?.units && !preview.resellerPortalCancellation?.orders) || confirmation !== "REINICIAR STOCK DISPONIBLE"))} onClick={() => void run("apply", apply)}>{busy === "apply" ? "Procesando..." : attemptedInput.current ? "Reintentar la misma confirmacion" : "Reiniciar solo disponibles"}</button>
     </div> : null}
-    {result ? <p role="status">Reinicio completado: {result.unitsRemoved} unidades retiradas; {result.protectedUnits} reservadas conservadas. Ordenes y precios intactos.{result.retiredResellerAssignments !== undefined ? ` Se dieron de baja ${result.retiredResellerAssignments} asignaciones (${result.retiredResellerUnits} unidades).` : ""}</p> : null}
+    {result ? <p role="status">Reinicio completado: {result.unitsRemoved} unidades retiradas; {result.protectedUnits} reservadas conservadas. Ordenes directas y precios intactos.{result.retiredResellerAssignments !== undefined ? ` Se dieron de baja ${result.retiredResellerAssignments} asignaciones (${result.retiredResellerUnits} unidades).` : ""}{result.cancelledResellerPortalOrders !== undefined ? ` Se cancelaron ${result.cancelledResellerPortalOrders} pedidos pendientes del antiguo portal.` : ""}</p> : null}
     {busy ? <p role="status">Procesando. Espera a que termine.</p> : null}
     {error ? <p role="alert" className="field-error">{error}</p> : null}
   </section>;

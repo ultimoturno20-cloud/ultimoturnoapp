@@ -7,7 +7,7 @@ import path from "node:path";
 import { createOperationalDatabase, getDefaultOperationalUser, upsertInventoryItem, createSale, completeReservationSale,
   cancelReservationSale, addInventoryStock, createManagedUser, createClaimSession,
   previewAvailableStockReset, backupAvailableStockReset, applyAvailableStockReset, resetInventoryStock,
-  getMaultConnection, createReseller, assignResellerStock, assignOrderToReseller, createResellerOrder } from "./index.js";
+  getMaultConnection, createReseller, assignResellerStock, assignOrderToReseller, createResellerOrder, createResellerSale } from "./index.js";
 
 async function fixture() {
   const db = await createOperationalDatabase({ driver: "pglite", dataDir: await mkdtemp(path.join(tmpdir(), "ut-available-reset-")) });
@@ -201,5 +201,67 @@ test("deleting a reseller order releases only its reservations and assignment, l
     assert.equal((await db.query<{ quantity_returned: number }>("select quantity_returned from reseller_stock_assignments where inventory_item_id=$1", [item.id])).rows[0].quantity_returned, 2);
     await assert.rejects(cancelReservationSale(db, target.id, actor), /no esta pendiente/);
     assert.equal(await directRows(), before);
+  } finally { await db.close(); }
+});
+
+test("portal cleanup is explicit, scoped, backed up, atomic and idempotent; direct packages and past sales survive", async () => {
+  const { db, actor, item } = await fixture();
+  try {
+    const reseller = await createReseller(db, { displayName: "Portal cleanup QA", email: "portal-cleanup@qa.test", password: "portal-cleanup-qa-123", commissionPercent: 10 }, actor);
+    const portalActor = { ...actor, id: reseller.reseller.userId, roles: ["reseller"] };
+    await createSale(db, { customerName: "Direct package QA", saleType: "reservation", channel: "claim", lines: [{ inventoryItemId: item.id, quantity: 3, unitPriceArs: 900 }] }, actor);
+    await assignResellerStock(db, reseller.reseller.userId, item.id, 4, actor);
+    const past = await createResellerSale(db, { customerName: "Past sale QA", lines: [{ inventoryItemId: item.id, quantity: 1, unitPriceArs: 900 }] }, portalActor);
+    await createResellerOrder(db, { customerName: "Pending portal QA", lines: [{ inventoryItemId: item.id, quantity: 2, unitPriceArs: 900 }] }, portalActor);
+    const target = (await db.query<{ id: string }>("select id from reseller_orders where status='pending'")).rows[0].id;
+    const owner = await createManagedUser(db, { displayName: "Portal owner QA", email: "portal-owner@qa.test", password: "portal-owner-qa-123", role: "stock_owner" }, actor);
+    const owned = await addInventoryStock(db, { name: "Owned portal QA", expansion: "QA", number: "99", language: "EN", condition: "NM", finish: "normal", quantityOnHand: 2, priceArs: 1000, ownerUserId: owner.id }, actor);
+    await assignResellerStock(db, reseller.reseller.userId, owned.id, 1, actor);
+    await createResellerOrder(db, { customerName: "Owned pending QA", lines: [{ inventoryItemId: owned.id, quantity: 1, unitPriceArs: 1000 }] }, portalActor);
+    const intact = async () => JSON.stringify(await Promise.all(["sales", "sale_items", "reservations", "current_prices", "reseller_sales", "reseller_sale_items"].map(async t => (await db.query(`select * from ${t} order by ${t === "current_prices" ? "inventory_item_id" : "id"}`)).rows)));
+    const before = await intact();
+    await assert.rejects(previewAvailableStockReset(db, actor, false, true), /Opcion/);
+    for (const roles of [[], ["reseller"], ["stock_owner"]]) await assert.rejects(previewAvailableStockReset(db, { ...actor, roles }, true, true), /administrador/);
+    assert.ok((await previewAvailableStockReset(db, actor, true)).blockers.some(b => b.code === "reseller_pending_order"));
+    async function prepare() {
+      const p = await previewAvailableStockReset(db, actor, true, true); const b = await backupAvailableStockReset(db, actor, p);
+      return { p, b, input: { previewId: p.previewId, snapshotHash: p.snapshotHash, backupReceipt: b.backupReceipt, requestId: crypto.randomUUID(), confirmation: "REINICIAR STOCK DISPONIBLE" as const } };
+    }
+    // Change workflow evidence without updated_at: these fields themselves must
+    // invalidate the hash and exclude a pending order from cancellation.
+    for (const [column, value, restore] of [["payment_status", "paid", "pending"], ["fulfillment_status", "delivered", "to_pack"],
+      ["converted_sale_id", past.id, null], ["paid_at", "2026-01-01T00:00:00Z", null], ["delivered_at", "2026-01-01T00:00:00Z", null], ["cancelled_at", "2026-01-01T00:00:00Z", null]]) {
+      const { input } = await prepare();
+      await db.query(`update reseller_orders set ${column}=$1 where id=$2`, [value, target]);
+      await assert.rejects(applyAvailableStockReset(db, actor, input), /inventario cambio/);
+      const blocked = await previewAvailableStockReset(db, actor, true, true);
+      assert.equal(blocked.resellerPortalCancellation?.orders, 0);
+      assert.ok(blocked.blockers.some(b => b.code === "reseller_pending_order"));
+      await db.query(`update reseller_orders set ${column}=$1 where id=$2`, [restore, target]);
+    }
+    const { p, b, input } = await prepare();
+    assert.equal(p.blockers.length, 0);
+    assert.deepEqual(p.resellerPortalCancellation, { orders: 1, units: 2, orderIds: [target] });
+    assert.equal(b.backup.resellerPortalOrdersBefore?.[0].id, target);
+    assert.equal(b.backup.resellerPortalOrdersBefore?.[0].lines[0].quantity, 2);
+    assert.ok(!JSON.stringify(b.backup).includes("Pending portal QA"));
+    const transaction = db.transaction.bind(db);
+    db.transaction = (async (work: Parameters<typeof db.transaction>[0]) => transaction(async tx => {
+      const query = tx.query.bind(tx);
+      tx.query = (async (sql: string, params?: unknown[]) => { if (sql.includes("insert into inventory_movements")) throw new Error("Portal rollback QA"); return query(sql, params); }) as typeof tx.query;
+      return work(tx);
+    })) as typeof db.transaction;
+    try { await assert.rejects(applyAvailableStockReset(db, actor, input), /Portal rollback QA/); }
+    finally { db.transaction = transaction; }
+    assert.equal((await db.query<{ status: string }>("select status from reseller_orders where id=$1", [target])).rows[0].status, "pending");
+    const receipt = await applyAvailableStockReset(db, actor, input);
+    assert.equal(receipt.cancelledResellerPortalOrders, 1);
+    assert.deepEqual(await applyAvailableStockReset(db, actor, input), receipt);
+    assert.equal(await intact(), before);
+    assert.deepEqual((await db.query("select quantity_on_hand,quantity_reserved from inventory_items where id=$1", [item.id])).rows[0], { quantity_on_hand: 3, quantity_reserved: 3 });
+    assert.equal((await db.query<{ status: string }>("select status from reseller_orders where id=$1", [target])).rows[0].status, "cancelled");
+    assert.equal((await db.query("select * from reseller_orders where status='pending'")).rows.length, 1, "owned-stock portal order is preserved");
+    const audit = (await db.query<{ before_data: { resellerPortalOrders: Array<{ id: string }> } }>("select before_data from audit_log where action='inventory.reset_available'")).rows;
+    assert.equal(audit.length, 1); assert.equal(audit[0].before_data.resellerPortalOrders[0].id, target);
   } finally { await db.close(); }
 });
