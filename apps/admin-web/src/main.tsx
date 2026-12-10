@@ -28,6 +28,7 @@ import "./operational-workspace.css";
 import { adminViewPaths as viewPaths, adminViewFromUrl, isAdminPath, isResellerPortalPath, type AdminView as View } from "./admin-routing.js";
 import { retireLegacyStockWorker } from "./legacy-stock-worker.js";
 import { StoreSettingsPanel } from "./store-settings.js";
+import { ResellerOrderCleanup } from "./reseller-order-cleanup-view.js";
 import { AvailableStockResetPanel } from "./available-stock-reset.js";
 import { MaultPanel, type MaultPanelHandle } from "./mault-panel.js";
 import { storePriceChangeKey } from "./store-admin-state.js";
@@ -2958,6 +2959,7 @@ function App() {
       {view === "claim-planner" ? <ClaimPlannerView plansData={claimPlans} stockItems={stock.items} activeClaim={claims.activeClaim} onCreatePlan={createClaimPlanDraft} onUpdatePlan={updateClaimPlanDraft} onSaveItems={saveClaimPlanItems} onRemoveItem={removeClaimPlanItem} onGenerateProposal={generateClaimPlanProposal} onPublish={publishClaimPlanDraft} onError={showError} /> : null}
       {view === "claim-live" ? <ClaimLiveView workspace={claims} blueRate={blueRate} onGoClaims={() => setView("claims")} /> : null}
       {view === "lot-quotes" && inventoryPreferenceScope ? <LotQuotesView key={inventoryPreferenceScope} ref={quotesView} request={api} scope={inventoryPreferenceScope} currentRate={blueRate.sell} /> : null}
+      {view === "orders" && userRoles.includes("admin") ? <ResellerOrderCleanup key={`reseller-cleanup:${inventoryPreferenceScope}`} orders={sales} request={api} onCancelled={id => setSales(current => current.map(order => order.id === id ? { ...order, status: "cancelled" } : order))} /> : null}
       {view === "orders" ? <OrdersView key={inventoryPreferenceScope} preferenceScope={inventoryPreferenceScope} sales={sales} claims={claims} stockItems={stock.items} blueRate={blueRate} resellers={orderResellers} onAssignReseller={assignOrderReseller} onComplete={(id) => updateOrder(id, "complete")} onCancel={(id) => updateOrder(id, "cancel")} onPacked={(id) => updateOrder(id, "packed")} onDelivered={(id) => updateOrder(id, "delivered")} onPayment={updateOrderPayment} onNote={updateOrderNote} onMessageSent={updateOrderMessageSent} onLinePacked={updateOrderLinePacked} onLines={updateOrderLines} /> : null}
       {view === "sales" ? <SalesView key={inventoryPreferenceScope} preferenceScope={inventoryPreferenceScope} sales={sales} purchases={purchases} items={stock.items} resellers={financeResellers} blueRate={blueRate} costSaving={costSaving} onFillCosts={fillInventoryCosts} /> : null}
       {view === "purchases" ? (

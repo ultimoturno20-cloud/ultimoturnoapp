@@ -180,3 +180,26 @@ test("central assigned orders and pending portal orders block retirement without
     assert.equal((await db.query("select * from reseller_stock_events where reference_type='available_reset'")).rows.length, 0);
   } finally { await db.close(); }
 });
+
+test("deleting a reseller order releases only its reservations and assignment, leaving the direct buyer unchanged", async () => {
+  const { db, actor, item } = await fixture();
+  try {
+    const reseller = await createReseller(db, { displayName: "Eliminar orden QA", email: "eliminar-orden@qa.test", password: "eliminar-orden-qa-123", commissionPercent: 10 }, actor);
+    const make = (customerName: string, quantity: number) => createSale(db, { customerName, saleType: "reservation", channel: "claim", lines: [{ inventoryItemId: item.id, quantity, unitPriceArs: 900 }] }, actor);
+    const direct = await make("Directo QA", 3); const target = await make("Revendedor QA", 2);
+    await assignOrderToReseller(db, target.id, reseller.reseller.userId, actor);
+    await db.query("update sales set amount_paid_ars=450 where id=$1", [target.id]);
+    const directRows = async () => JSON.stringify(await Promise.all([
+      db.query("select * from sales where id=$1", [direct.id]), db.query("select * from sale_items where sale_id=$1 order by id", [direct.id]),
+      db.query("select * from reservations where external_cart_id=$1 order by id", [direct.id]), db.query("select * from current_prices order by inventory_item_id")
+    ]));
+    const before = await directRows();
+    const result = await cancelReservationSale(db, target.id, actor); assert.equal(result.status, "cancelled");
+    assert.equal(result.amountPaidArs, 450);
+    assert.equal(await directRows(), before);
+    assert.deepEqual((await db.query("select quantity_on_hand,quantity_reserved from inventory_items where id=$1", [item.id])).rows[0], { quantity_on_hand: 12, quantity_reserved: 3 });
+    assert.equal((await db.query<{ quantity_returned: number }>("select quantity_returned from reseller_stock_assignments where inventory_item_id=$1", [item.id])).rows[0].quantity_returned, 2);
+    await assert.rejects(cancelReservationSale(db, target.id, actor), /no esta pendiente/);
+    assert.equal(await directRows(), before);
+  } finally { await db.close(); }
+});
