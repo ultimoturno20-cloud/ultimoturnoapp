@@ -122,5 +122,18 @@ test("PostgreSQL preparation allows traffic; reset serializes intake reads and r
     assert.equal((await monitor.query("select * from reseller_orders where status='pending'")).rows.length, 0);
     assert.equal((await monitor.query("select * from reseller_stock_events where reference_type='available_reset'")).rows.length, 1);
     assert.deepEqual((await monitor.query("select quantity_on_hand,quantity_reserved from inventory_items where id=$1", [item.id])).rows[0], { quantity_on_hand: 3, quantity_reserved: 3 });
+
+    // Preparation must finish its receipt INSERT even when apply starts after
+    // its inventory read. Both paths acquire the receipt-table lock first.
+    const simultaneous = await input();
+    const heldPreparation = pauseNextRead(reset);
+    const concurrentPreparation = previewAvailableStockReset(reset, actor);
+    await heldPreparation.ready;
+    const concurrentApply = applyAvailableStockReset(writer, actor, simultaneous);
+    await blocked("reset-qa-writer", "AccessExclusiveLock");
+    heldPreparation.release();
+    assert.equal((await concurrentPreparation).totals.protectedUnits, 3);
+    heldPreparation.restore();
+    assert.equal((await concurrentApply).unitsRemoved, 0);
   } finally { releases.forEach(release => release()); await Promise.allSettled([reset.close(), writer.close(), monitor.close()]); }
 });

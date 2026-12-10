@@ -16,6 +16,10 @@ async function preparation<T>(db: PGlite, actor: AuthenticatedUser, work: (tx: P
   admin(actor);
   return inventoryTransaction(db, async tx => {
     await tx.exec("set transaction isolation level repeatable read");
+    // Take the receipt-write lock first, matching apply's lock order. Otherwise
+    // apply could hold receipts while waiting for our inventory reads, and our
+    // final receipt INSERT would wait for apply. Ordinary receipt writes coexist.
+    await tx.exec("lock table idempotency_keys in row exclusive mode");
     return work(tx);
   });
 }
