@@ -1,0 +1,6 @@
+.reseller-order-cleanup { margin-bottom: 1rem; min-width: 0; }
+.reseller-order-cleanup summary { cursor: pointer; font-weight: 700; }
+.reseller-order-cleanup p { overflow-wrap: anywhere; }
+.reseller-cleanup-list { max-height: 18rem; overflow: auto; margin: 1rem 0; }
+.reseller-order-cleanup button { max-width: 100%; white-space: normal; }
+.reseller-order-cleanup :focus-visible { outline: 2px solid #ff526d; outline-offset: 3px; }
