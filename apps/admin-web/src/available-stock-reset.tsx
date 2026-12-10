@@ -71,7 +71,7 @@ export function AvailableStockResetPanel({ request, onApplied }: { request: Requ
     <h3 ref={heading} tabIndex={-1}>Reiniciar stock disponible</h3>
     <p>Retira las unidades libres del inventario central. Conserva las reservas de los paquetes, las ordenes, pagos, cartas, imagenes y precios.</p>
     <p>Los paquetes ya separados no se vuelven a escanear. La importacion automatica de Mault debe seguir apagada.</p>
-    <label><input type="checkbox" checked={retireResellers} disabled={Boolean(busy) || Boolean(attemptedInput.current)} onChange={event => {
+    <label className="available-reset-check"><input type="checkbox" checked={retireResellers} disabled={Boolean(busy) || Boolean(attemptedInput.current)} onChange={event => {
       setRetireResellers(event.target.checked); setPreview(null); setReceipt(""); setSaved(false); setOffered(false); setConfirmation(""); setError(""); setResult(null);
     }} />Dar de baja las asignaciones de todos los revendedores</label>
     <p>Con esa opcion se retiran sus saldos de stock central. Las cuentas y ventas anteriores se conservan. Los pedidos pendientes de revendedores requieren revision antes de retirar sus asignaciones.</p>
@@ -89,7 +89,7 @@ export function AvailableStockResetPanel({ request, onApplied }: { request: Requ
       <p>Descarga y conserva el respaldo de cantidades antes de confirmar. No es una copia completa de la base.</p>
       {expired ? <p role="alert">La vista previa vencio. {attemptedInput.current ? "Si ya intentaste confirmar, podes consultar el resultado reintentando la misma solicitud." : "Prepara otra y descarga un nuevo respaldo."}</p> : null}
       <button type="button" className="secondary-action" disabled={Boolean(busy) || expired || Boolean(requestId.current)} onClick={() => void run("backup", download)}>{busy === "backup" ? "Guardando respaldo..." : "Descargar respaldo"}</button>
-      {offered ? <label><input type="checkbox" disabled={Boolean(busy)} checked={saved} onChange={e => setSaved(e.target.checked)} />Confirmo que el archivo se descargo y lo guarde.</label> : null}
+      {offered ? <label className="available-reset-check"><input type="checkbox" disabled={Boolean(busy)} checked={saved} onChange={e => setSaved(e.target.checked)} />Confirmo que el archivo se descargo y lo guarde.</label> : null}
       {saved ? <p role="status">Respaldo guardado.</p> : null}
       <label>Para confirmar, escribi REINICIAR STOCK DISPONIBLE<input aria-label="Confirmacion del reinicio" value={confirmation} disabled={Boolean(busy) || Boolean(attemptedInput.current)} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label>
       <button type="button" className="secondary-action danger-action" disabled={Boolean(busy) || (!attemptedInput.current && (expired || !saved || !receipt || Boolean(preview.blockers.length) || (!preview.totals.unitsToRemove && !preview.resellerRetirement?.units) || confirmation !== "REINICIAR STOCK DISPONIBLE"))} onClick={() => void run("apply", apply)}>{busy === "apply" ? "Procesando..." : attemptedInput.current ? "Reintentar la misma confirmacion" : "Reiniciar solo disponibles"}</button>
