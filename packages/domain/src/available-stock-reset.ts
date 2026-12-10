@@ -2,7 +2,7 @@
  * implementing the transaction, backup receipt and stale-preview checks. */
 export type AvailableStockResetBlocker = {
   code: "active_claim" | "automatic_import_enabled" | "reservation_mismatch"
-    | "invalid_quantity" | "reseller_assignment" | "mault_intake_in_progress";
+    | "invalid_quantity" | "reseller_assignment" | "mault_intake_in_progress" | "reseller_pending_order";
   inventoryItemId?: string;
   message: string;
 };
@@ -30,6 +30,9 @@ export type AvailableStockResetPreview = {
   snapshotHash: string;
   generatedAt: string;
   expiresAt: string;
+  /** Explicit choice, bound to this preview and backup. Never inferred by apply. */
+  retireResellerAssignments?: boolean;
+  resellerRetirement?: { assignments: number; resellers: number; units: number };
   totals: {
     items: number;
     itemsToChange: number;
@@ -54,6 +57,11 @@ export type AvailableStockResetBackup = {
     quantityOnHandAfter: number;
     updatedAtBefore: string;
   }>;
+  resellerAssignmentsBefore?: Array<{
+    assignmentId: string; resellerUserId: string; inventoryItemId: string;
+    quantityAssigned: number; quantitySold: number; quantityReturned: number;
+    unitsToRetire: number; updatedAt: string;
+  }>;
 };
 
 export type AvailableStockResetApplyInput = {
@@ -72,6 +80,8 @@ export type AvailableStockResetReceipt = {
   itemsChanged: number;
   unitsRemoved: number;
   protectedUnits: number;
+  retiredResellerAssignments?: number;
+  retiredResellerUnits?: number;
 };
 
 /** This checks quantities only. It is not permission to apply a reset:
