@@ -10,7 +10,7 @@ const config = JSON.parse(readFileSync(new URL("vercel.json", root), "utf8"));
 test("every admin section resolves below /admin, including the renamed settings page", () => {
   for (const [view, path] of Object.entries(adminViewPaths)) {
     assert.equal(isAdminPath(path), true);
-    assert.equal(adminViewFromUrl(new URL(`${path}/?source=bookmark`, "https://ultimoturno.app")), view);
+    assert.equal(adminViewFromUrl(new URL(`${path}/?source=bookmark`, "https://ultimoturno.app")), view === "resellers" ? "dashboard" : view);
     assert.ok(config.rewrites.some((route: { source: string; destination: string }) => route.destination === "/admin.html" && (route.source === path || (route.source.endsWith("/:path*") && path.startsWith(route.source.slice(0, -"/:path*".length) + "/")))), path);
   }
   assert.equal(adminViewPaths.dashboard, "/admin");

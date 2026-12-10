@@ -1,3 +1,5 @@
+import { resellerSectorEnabled } from "@ultimoturno/domain";
+
 export type AdminView = "dashboard" | "inventory" | "stock-intake" | "claims" | "claim-planner" | "claim-live" | "lot-quotes" | "orders" | "sales" | "purchases" | "catalog" | "movements" | "import" | "mobile-intake" | "resellers" | "mault" | "admin";
 
 export const adminViewPaths: Record<AdminView, string> = {
@@ -32,5 +34,6 @@ export function adminViewFromUrl(url: URL): AdminView {
   if (!isAdminPath(url.pathname)) return "dashboard";
   if (url.searchParams.get("mobile") === "1" || url.hash === "#mobile") return "mobile-intake";
   const path = url.pathname.replace(/\/+$/, "");
+  if (!resellerSectorEnabled && path === adminViewPaths.resellers) return "dashboard";
   return (Object.entries(adminViewPaths).find(([, route]) => route === path)?.[0] as AdminView | undefined) || "dashboard";
 }

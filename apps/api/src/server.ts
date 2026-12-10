@@ -1,5 +1,6 @@
 import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import crypto from "node:crypto";
+import { resellerSectorEnabled, isResellerSectorApiPath } from "@ultimoturno/domain";
 import { previewAvailableStockReset, backupAvailableStockReset, applyAvailableStockReset } from "@ultimoturno/db";
 import type { AvailableStockResetApplyInput } from "@ultimoturno/domain";
 import { existsSync } from "node:fs";
@@ -3917,6 +3918,11 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
       url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
     }
 
+    if (!resellerSectorEnabled && isResellerSectorApiPath(url.pathname)) {
+      sendJson(response, 410, { error: "El sector de Revendedores esta retirado temporalmente." });
+      return;
+    }
+
     if (url.pathname.startsWith("/tournament-space/")) {
       response.setHeader("Cache-Control", "private, no-store");
       const spaceDb = await dbPromise;
@@ -4425,8 +4431,11 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
       const stock = user.roles.includes("admin") ? await readStockForRequest(db, user.businessId, url.searchParams.get("fresh") === "1") : await listStockForActor(db, user);
       const view = inventoryView(revalueInventoryFolders(stock, rate.sell), rate, Object.fromEntries(url.searchParams));
       if ("metadata" in view) {
-        const names = await db.query<{ user_id: string; display_name: string }>("select u.id as user_id, u.display_name from reseller_profiles rp join app_users u on u.id=rp.user_id and u.business_id=rp.business_id where rp.business_id=$1 and u.active=true order by u.display_name,u.id", [user.businessId]);
-        view.resellers = names.rows.map(row => ({ userId: row.user_id, displayName: row.display_name }));
+        view.resellers = [];
+        if (resellerSectorEnabled) {
+          const names = await db.query<{ user_id: string; display_name: string }>("select u.id as user_id, u.display_name from reseller_profiles rp join app_users u on u.id=rp.user_id and u.business_id=rp.business_id where rp.business_id=$1 and u.active=true order by u.display_name,u.id", [user.businessId]);
+          view.resellers = names.rows.map(row => ({ userId: row.user_id, displayName: row.display_name }));
+        }
       }
       sendJson(response, 200, view);
       return;

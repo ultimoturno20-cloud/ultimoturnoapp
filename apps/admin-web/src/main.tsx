@@ -1,3 +1,5 @@
+import { resellerSectorEnabled } from "@ultimoturno/domain";
+import { ResellerRetired } from "./reseller-retired.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { buildDuplicateIdentityKeys, summarizeStockQuality, inventoryLanguageGroup, inventoryTags, parseUiSearchQuery, uiSearchTokenVariants, normalizedTextIncludesToken, normalizedWordsIncludeToken, primaryCardNumber, scoreStockSearch, normalizeInventoryText as normalize, inventoryPriceValue, type InventoryMetadata } from "@ultimoturno/domain";
 import { useInventoryPage } from "./use-inventory-page.js";
@@ -57,7 +59,7 @@ const resellerPortalPaths: Record<ResellerPortalTab, string> = {
 };
 
 function stockOwnerViewAllowed(view: View) {
-  return view === "stock-intake" || view === "resellers";
+  return view === "stock-intake" || (resellerSectorEnabled && view === "resellers");
 }
 
 function viewFromLocation(): View {
@@ -1256,13 +1258,13 @@ function App() {
         const [plansData, claimsData, stockData] = await Promise.all([api<ClaimPlansResponse>("/claim-plans"), api<ClaimsWorkspace>("/claims"), api<{ summary: StockSummary; items: StockRow[] }>("/stock")]);
         updates.push(() => { setClaimPlans(plansData); setClaims(claimsData); setStock(stockData); });
       } else if (targetView === "orders") {
-        const [salesData, claimsData, stockData, resellerData] = await Promise.all([api<{ sales: SaleRecord[] }>("/sales"), api<ClaimsWorkspace>("/claims"), api<{ summary: StockSummary; items: StockRow[] }>("/stock"), api<{ resellers: ResellerDashboard[] }>("/resellers")]);
+        const [salesData, claimsData, stockData, resellerData] = await Promise.all([api<{ sales: SaleRecord[] }>("/sales"), api<ClaimsWorkspace>("/claims"), api<{ summary: StockSummary; items: StockRow[] }>("/stock"), (resellerSectorEnabled ? api<{ resellers: ResellerDashboard[] }>("/resellers") : Promise.resolve({ resellers: [] as ResellerDashboard[] }))]);
         updates.push(() => {
           setSales(salesData.sales); setClaims(claimsData); setStock(stockData);
           setOrderResellers(resellerData.resellers.filter((item) => item.reseller.active).map((item) => ({ userId: item.reseller.userId, displayName: item.reseller.displayName })));
         });
       } else if (targetView === "sales") {
-        const [salesData, purchasesData, stockData, resellerData] = await Promise.all([api<{ sales: SaleRecord[] }>("/sales"), api<{ purchases: PurchaseRecord[] }>("/purchases"), api<{ summary: StockSummary; items: StockRow[] }>("/stock"), api<{ resellers: ResellerDashboard[] }>("/resellers").catch(() => ({ resellers: [] as ResellerDashboard[] }))]);
+        const [salesData, purchasesData, stockData, resellerData] = await Promise.all([api<{ sales: SaleRecord[] }>("/sales"), api<{ purchases: PurchaseRecord[] }>("/purchases"), api<{ summary: StockSummary; items: StockRow[] }>("/stock"), (resellerSectorEnabled ? api<{ resellers: ResellerDashboard[] }>("/resellers") : Promise.resolve({ resellers: [] as ResellerDashboard[] })).catch(() => ({ resellers: [] as ResellerDashboard[] }))]);
         updates.push(() => { setSales(salesData.sales); setPurchases(purchasesData.purchases); setStock(stockData); setFinanceResellers(resellerData.resellers); });
       } else if (targetView === "purchases") {
         const [purchasesData, stockData] = await Promise.all([api<{ purchases: PurchaseRecord[] }>("/purchases"), api<{ summary: StockSummary; items: StockRow[] }>("/stock")]);
@@ -2779,7 +2781,7 @@ function App() {
         {!restrictedStockOwner ? <NavButton href={viewPaths.dashboard} icon="home" active={view === "dashboard"} onClick={() => setView("dashboard")}>Inicio</NavButton> : null}
         {restrictedStockOwner ? <>
           <NavButton href={viewPaths["stock-intake"]} icon="inventory" active={view === "stock-intake"} onClick={() => setView("stock-intake")}>Cargar stock</NavButton>
-          <NavButton href={viewPaths.resellers} icon="sales" active={view === "resellers"} onClick={() => setView("resellers")}>Asignar a revendedores</NavButton>
+          {resellerSectorEnabled ? <NavButton href={viewPaths.resellers} icon="sales" active={view === "resellers"} onClick={() => setView("resellers")}>Asignar a revendedores</NavButton> : null}
         </> : <NavButton href={viewPaths.inventory} icon="inventory" active={view === "inventory" || view === "stock-intake"} onClick={() => setView("inventory")}>Inventario</NavButton>}
         {!restrictedStockOwner ? <><NavButton href={viewPaths.orders} icon="orders" active={view === "orders"} onClick={() => setView("orders")}>Ordenes</NavButton>
         <NavButton href={viewPaths.sales} icon="sales" active={view === "sales"} onClick={() => setView("sales")}>Caja</NavButton>
@@ -2796,7 +2798,7 @@ function App() {
             <NavButton href={viewPaths["claim-planner"]} icon="claims" active={view === "claim-planner"} onClick={() => setView("claim-planner")}>Planificar claim</NavButton>
             <NavButton href={viewPaths.import} icon="import" active={view === "import"} onClick={() => setView("import")}>Importar</NavButton>
             <NavButton href={viewPaths["mobile-intake"]} icon="cart" active={view === "mobile-intake"} onClick={() => setView("mobile-intake")}>Carga movil</NavButton>
-            <NavButton href={viewPaths.resellers} icon="sales" active={view === "resellers"} onClick={() => setView("resellers")}>Revendedores</NavButton>
+            {resellerSectorEnabled ? <NavButton href={viewPaths.resellers} icon="sales" active={view === "resellers"} onClick={() => setView("resellers")}>Revendedores</NavButton> : null}
             <NavButton href={viewPaths.catalog} icon="palette" active={view === "catalog"} onClick={() => setView("catalog")}>Calidad</NavButton>
             <NavButton href={viewPaths.movements} icon="activity" active={view === "movements"} onClick={() => setView("movements")}>Movimientos</NavButton>
             <NavButton href={viewPaths.admin} icon="settings" active={view === "admin"} onClick={() => setView("admin")}>Admin</NavButton>
@@ -2944,8 +2946,8 @@ function App() {
           onFolderSaved={(saved) => { inventoryPage.remember(saved); setSelectedId(saved.id); setStock((current) => { const items = current.items.map((item) => item.id === saved.id ? saved : item); return { items, summary: summarizeStockRows(items) }; }); }}
           onCreateNext={startCreate}
           onSubmit={saveProduct}
-          onClose={restrictedStockOwner ? () => setView("resellers") : closeStockIntake}
-          closeLabel={restrictedStockOwner ? "Asignar a revendedores" : "Volver al inventario"}
+          onClose={restrictedStockOwner && resellerSectorEnabled ? () => setView("resellers") : closeStockIntake}
+          closeLabel={restrictedStockOwner && !resellerSectorEnabled ? "" : restrictedStockOwner ? "Asignar a revendedores" : "Volver al inventario"}
           blueRate={blueRate}
           saving={productSaving}
           priceChartingCache={priceChartingCache}
@@ -3044,7 +3046,7 @@ function App() {
           onExit={() => setView("dashboard")}
         />
       ) : null}
-      {view === "resellers" ? <ResellersAdminView stock={stock.items} assignmentOnly={restrictedStockOwner} blueRate={blueRate} /> : null}
+      {view === "resellers" && resellerSectorEnabled ? <ResellersAdminView stock={stock.items} assignmentOnly={restrictedStockOwner} blueRate={blueRate} /> : null}
       {view === "mault" ? <section className="view mault-view">{userRoles.includes("admin") ? <MaultPanel ref={maultView} request={api}/> : <section className="panel"><h2>MAULT</h2><p>Necesitás una cuenta administradora para gestionar la conexión y cargar stock desde Mault.</p></section>}</section> : null}
       {view === "admin" ? (
         <AdminView
@@ -3068,7 +3070,7 @@ function App() {
           priceChartingImageBackfillRunning={priceChartingImageBackfillRunning}
           priceChartingImageResumeAt={priceChartingImageResumeAt}
           lastBatch={priceChartingImageLastBatch}
-          users={managedUsers}
+          users={resellerSectorEnabled ? managedUsers : managedUsers.filter(user => !user.roles.length || user.roles.some(role => role !== "reseller"))}
           onUserCreated={(user) => setManagedUsers((current) => [...current, user].sort((left, right) => left.displayName.localeCompare(right.displayName)))}
           onRefresh={() => void refresh()}
           onGoImport={() => setView("import")}
@@ -3891,7 +3893,7 @@ function InventoryView(props: {
                     <div className={`inventory-card-actions ${item.product.imageUrl ? "" : "with-image-repair"}`}>
                       <button className="primary-action" onClick={() => { props.onSelect(item); item.itemKind === "folder" ? props.onEdit(item) : setIntakeId(intakeId === item.id ? "" : item.id); }}><Icon name={item.itemKind === "folder" ? "edit" : "plus"} />{item.itemKind === "folder" ? "Editar" : "Stock"}</button>
                       <button className="secondary-action" onClick={() => handleSelect(item)}>Detalles</button>
-                      <button className="secondary-action" type="button" aria-label={`Asignar ${item.product.name} a un revendedor`} title="Asignar a revendedor" disabled={item.freeQuantity <= 0 || !props.resellers.length} onClick={() => openAssignment(item)}><Icon name="arrow-right" /></button>
+                      {resellerSectorEnabled ? <button className="secondary-action" type="button" aria-label={`Asignar ${item.product.name} a un revendedor`} title="Asignar a revendedor" disabled={item.freeQuantity <= 0 || !props.resellers.length} onClick={() => openAssignment(item)}><Icon name="arrow-right" /></button> : null}
                       <button className="secondary-action" aria-label={`Agregar ${item.product.name} al carrito`} disabled={item.availableQuantity <= 0} onClick={() => handleAdd(item)}><Icon name="cart" /></button>
                       {!item.product.imageUrl ? <button className="secondary-action inventory-card-repair-action" type="button" disabled={Boolean(props.imageRepairingId)} onClick={() => props.onRepairImage(item)}><Icon name="refresh" />{props.imageRepairingId === `inventory:${item.id}` ? "Buscando imagen..." : "Reparar imagen"}</button> : null}
                     </div>
@@ -4005,8 +4007,8 @@ function InventoryView(props: {
                   {!selected.product.imageUrl ? <div className="quality-warning"><span>Sin imagen</span><strong>Prioridad de cache</strong></div> : null}
                   {!selected.priceArs ? <div className="quality-warning"><span>Precio cero</span><strong>Revisar antes de vender</strong></div> : null}
                 </div>
-                <div className="detail-actions"><button className="secondary-action" onClick={() => props.onRestock(selected)}><Icon name="plus" />Agregar existencias</button><button className="secondary-action" onClick={() => props.onEdit(selected)}><Icon name="edit" />Editar</button><button className="secondary-action" disabled={selected.freeQuantity <= 0 || !props.resellers.length} onClick={() => openAssignment(selected)}><Icon name="arrow-right" />Asignar</button><button className="primary-action" disabled={selected.availableQuantity <= 0} onClick={() => handleAdd(selected)}><Icon name="cart" />Agregar al carrito</button></div>
-                {assignmentItemId === selected.id ? (
+                <div className="detail-actions"><button className="secondary-action" onClick={() => props.onRestock(selected)}><Icon name="plus" />Agregar existencias</button><button className="secondary-action" onClick={() => props.onEdit(selected)}><Icon name="edit" />Editar</button>{resellerSectorEnabled ? <button className="secondary-action" disabled={selected.freeQuantity <= 0 || !props.resellers.length} onClick={() => openAssignment(selected)}><Icon name="arrow-right" />Asignar</button> : null}<button className="primary-action" disabled={selected.availableQuantity <= 0} onClick={() => handleAdd(selected)}><Icon name="cart" />Agregar al carrito</button></div>
+                {resellerSectorEnabled && assignmentItemId === selected.id ? (
                   <form className="inventory-assignment-panel" onSubmit={submitAssignment}>
                     <div className="inventory-assignment-heading">
                       <div><strong>Asignar a revendedor</strong><small>{selected.freeQuantity} unidad(es) libres. Las reservadas no se pueden asignar.</small></div>
@@ -4435,7 +4437,7 @@ function StockIntakeView({ receipt, recentFolder, onFolderSaved, onCreateNext, f
           <h2>Cargar stock</h2>
           <p>Busca una carta, registra sus datos y continua con la siguiente.</p>
         </div>
-        <button className="secondary-action stock-intake-back" type="button" onClick={onClose} aria-label={closeLabel || "Volver al inventario"} title={closeLabel || "Volver al inventario"}><Icon name="close" /><span>{closeLabel || "Volver al inventario"}</span></button>
+        {closeLabel !== "" ? <button className="secondary-action stock-intake-back" type="button" onClick={onClose} aria-label={closeLabel || "Volver al inventario"} title={closeLabel || "Volver al inventario"}><Icon name="close" /><span>{closeLabel || "Volver al inventario"}</span></button> : null}
       </header>
       {receipt ? <p className="intake-feedback stock-intake-feedback" role="status">{receipt} Podes buscar la siguiente carta.</p> : null}
       {recentFolder ? <div className="folder-intake-workspace"><button type="button" className="secondary-action" onClick={onCreateNext}><Icon name="plus" />Agregar stock</button><InventoryFolderContents item={recentFolder} blueRate={blueRate} onSaved={onFolderSaved} /></div> : <InventoryForm form={form} onChange={onChange} onSubmit={onSubmit} onCancel={onClose} submitLabel="Agregar stock y seguir" blueRate={blueRate} saving={saving} editing={false} fullPage searchRevision={searchRevision} imageForcing="" onForceImage={() => undefined} onForceManualImage={() => undefined} priceChartingCache={priceChartingCache} ownerOptions={ownerOptions} canChooseOwner={canChooseOwner} onSearchPriceCharting={onSearchPriceCharting} />}
@@ -5352,7 +5354,7 @@ function OrderCard({ order, boardLabel, stockItems, blueRate, resellers, open, f
               {canPack ? <button className="secondary-action" onClick={() => onPacked(order.id)}><Icon name="check" />Marcar embalada</button> : null}
             </div>
           </div>
-          {!order.webOrder?<section className={`order-reseller-assignment ${order.assignedResellerUserId ? "assigned" : ""}`}>
+          {resellerSectorEnabled && !order.webOrder?<section className={`order-reseller-assignment ${order.assignedResellerUserId ? "assigned" : ""}`}>
             <div><strong>{order.assignedResellerName ? `Asignada a ${order.assignedResellerName}` : "Asignar orden a revendedor"}</strong><span>{order.assignedResellerName ? `${units} unidad(es) ya forman parte de su inventario.` : "Entrega todas las cartas de esta orden a un inventario en consignacion."}</span></div>
             {order.assignedResellerUserId ? <span className="pill ok"><Icon name="check" />Asignada</span> : <div className="order-reseller-controls"><select value={resellerDraft} disabled={!canEdit || resellerAssigning} onChange={(event) => { setResellerDraft(event.target.value); setResellerError(""); }}><option value="">Elegir revendedor</option>{resellers.map((reseller) => <option key={reseller.userId} value={reseller.userId}>{reseller.displayName}</option>)}</select><button className="primary-action" disabled={!canEdit || !resellerDraft || resellerAssigning} onClick={() => void confirmResellerAssignment()}><Icon name="sales" />{resellerAssigning ? "Asignando..." : "Asignar orden"}</button></div>}
             {resellerError ? <div className="feedback error" role="alert">{resellerError}</div> : null}
@@ -6411,7 +6413,7 @@ function ResellersAdminView({ stock, assignmentOnly = false, blueRate }: { stock
     const operationVersion = mutationVersion.current;
     if (!quiet) setLoading(true);
     try {
-      const data = await api<{ resellers: ResellerDashboard[] }>("/resellers");
+      const data = await (resellerSectorEnabled ? api<{ resellers: ResellerDashboard[] }>("/resellers") : Promise.resolve({ resellers: [] as ResellerDashboard[] }));
       if (batch.isBusy() || batch.version() !== version || mutationInFlight.current || mutationVersion.current !== operationVersion) return;
       setResellers(data.resellers);
       setError("");
@@ -7057,7 +7059,7 @@ function UserManagementPanel({ users, onCreated }: { users: ManagedUser[]; onCre
     finally { setSaving(false); }
   }
   return <section className="panel user-management-panel">
-    <div className="section-heading"><div><h3>Usuarios y propietarios</h3><p>Los administradores operan todo. Los propietarios cargan su stock y pueden asignarlo a revendedores.</p></div></div>
+    <div className="section-heading"><div><h3>Usuarios y propietarios</h3><p>Los administradores operan todo. Los propietarios cargan y consultan su propio stock.</p></div></div>
     <div className="managed-user-list">{users.map((user) => <div key={user.id}><span><strong>{user.displayName}</strong><small>{user.email}</small></span><b>{user.roles.includes("admin") ? "Administrador" : user.roles.includes("stock_owner") ? "Stock propio" : user.roles.join(", ")}</b><em>{user.active ? "Activo" : "Inactivo"}</em></div>)}</div>
     <form className="managed-user-create" onSubmit={submit}>
       <input required placeholder="Nombre" value={form.displayName} onChange={(event) => setForm({ ...form, displayName: event.target.value })} />
@@ -10896,7 +10898,7 @@ function Root() {
   const resellerMode = isResellerPortalPath(window.location.pathname);
   useEffect(() => {
     if (resellerMode) {
-      document.title = "UltimoTurno | Revendedores";
+      document.title = resellerSectorEnabled ? "UltimoTurno | Revendedores" : "UltimoTurno | Sector no disponible";
       document.querySelector('link[rel="manifest"]')?.remove();
     }
   }, [resellerMode]);
@@ -10904,7 +10906,7 @@ function Root() {
     window.location.replace("/");
     return null;
   }
-  return <>{!resellerMode ? <PwaRuntime /> : null}{resellerMode ? <ResellerPortal /> : <App />}</>;
+  return <>{!resellerMode ? <PwaRuntime /> : null}{resellerMode ? (resellerSectorEnabled ? <ResellerPortal /> : <ResellerRetired />) : <App />}</>;
 }
 
 createRoot(document.getElementById("root") as HTMLElement).render(<Root />);

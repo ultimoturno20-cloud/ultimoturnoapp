@@ -52,7 +52,7 @@ test("inventory HTTP pages preserve complete stock, scoped IDs, owners and fresh
   assert.equal(first.items.length, 24); assert.deepEqual(first.summary, legacy.summary);
   assert.equal(first.total, 131); assert.equal(first.metadata.availability.all, 131);
   assert.deepEqual(first.metadata.options.expansions, ["Other", "QA"]);
-  assert.equal(first.resellers.length, 1); assert.deepEqual(Object.keys(first.resellers[0]).sort(), ["displayName", "userId"]);
+  assert.deepEqual(first.resellers, []);
   const second = await read<InventoryPage<DbStockRow>>("/inventory/view?limit=24&offset=24");
   assert.ok(second.items.every(i => !first.items.some(a => a.id === i.id)));
   const all = await read<{ items: DbStockRow[] }>("/inventory/view?scope=all");
