@@ -3,12 +3,12 @@ import crypto from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import type { PGlite } from "@electric-sql/pglite";
-import { createOperationalDatabase, getDefaultOperationalUser, addInventoryStock, createSale,
+import { createOperationalDatabase, getDefaultOperationalUser, addInventoryStock, createSale, cancelReservationSale,
   previewAvailableStockReset, backupAvailableStockReset, applyAvailableStockReset, createReseller, assignResellerStock, createResellerOrder } from "../packages/db/dist/index.js";
 
 // Deliberately outside the normal test glob. Only the disposable CI service
 // supplies this URL; never falls back to DATABASE_URL or operational settings.
-test("PostgreSQL reset serializes ordinary intake reads before and during the reset, and rolls back lock timeouts", { timeout: 30000 }, async () => {
+test("PostgreSQL preparation allows traffic; reset serializes intake reads and rolls back lock timeouts", { timeout: 30000 }, async () => {
   const raw = process.env.RESET_TEST_POSTGRES_URL;
   assert.ok(raw, "RESET_TEST_POSTGRES_URL must target the disposable CI database");
   const url = new URL(raw);
@@ -62,11 +62,32 @@ test("PostgreSQL reset serializes ordinary intake reads before and during the re
     const oldRead = pauseNextRead(writer);
     const oldIntake = addInventoryStock(writer, { ...card, quantityOnHand: 1 }, actor, { preserveExistingPrice: true });
     await oldRead.ready;
+    // An ordinary transaction retaining read locks used to make both preparation
+    // steps fail with "inventory busy". Neither step needs exclusive locks.
+    const concurrentPreview = await previewAvailableStockReset(reset, actor);
+    const concurrentBackup = await backupAvailableStockReset(reset, actor, concurrentPreview);
+    assert.equal(concurrentPreview.totals.unitsToRemove, 9);
+    assert.equal(concurrentBackup.backup.recoveryRows[0].quantityOnHandBefore, 12);
     const attempt = applyAvailableStockReset(reset, actor, first).then(value => ({ value, error: null }), error => ({ value: null, error }));
     await blocked("reset-qa-reset", "AccessExclusiveLock"); oldRead.release();
     await oldIntake; oldRead.restore();
     assert.match(String((await attempt).error?.message), /inventario cambio/);
     assert.equal((await monitor.query<{ quantity_on_hand: number }>("select quantity_on_hand from inventory_items where id=$1", [item.id])).rows[0].quantity_on_hand, 13);
+
+    // A reservation committed between snapshot queries must not mix old stock
+    // counters with new order lines. Preparation sees one consistent snapshot;
+    // the next step detects that it has since changed.
+    const heldPreview = pauseNextRead(reset);
+    const preparing = previewAvailableStockReset(reset, actor);
+    await heldPreview.ready;
+    const concurrentSale = await createSale(writer, { customerName: "Snapshot QA", saleType: "reservation", channel: "claim",
+      lines: [{ inventoryItemId: item.id, quantity: 1, unitPriceArs: 900 }] }, actor);
+    heldPreview.release();
+    const consistentPreview = await preparing; heldPreview.restore();
+    assert.equal(consistentPreview.totals.protectedUnits, 3);
+    assert.equal(consistentPreview.blockers.length, 0);
+    await assert.rejects(backupAvailableStockReset(reset, actor, consistentPreview), /inventario cambio/);
+    await cancelReservationSale(writer, concurrentSale.id, actor);
 
     const second = await input();
     const duringReset = pauseNextRead(reset);
