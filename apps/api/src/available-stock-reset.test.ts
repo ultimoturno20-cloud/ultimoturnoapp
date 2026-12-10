@@ -23,6 +23,9 @@ test("reset HTTP requires a real admin, backup and fresh preview; keeps package 
     await createSale(db, { customerName: "HTTP paquete QA", saleType: "reservation", channel: "claim", lines: [{ inventoryItemId: item.id, quantity: 2, unitPriceArs: 900 }] }, actor);
     const reseller = await createReseller(db, { displayName: "Baja HTTP QA", email: "baja-http@qa.test", password: "baja-http-qa-123", commissionPercent: 10 }, actor);
     await assignResellerStock(db, reseller.reseller.userId, item.id, 3, actor);
+    await db.query(`insert into reseller_orders(id,business_id,reseller_user_id,customer_name) values($1,$2,$3,'Portal HTTP QA')`, [crypto.randomUUID(), actor.businessId, reseller.reseller.userId]);
+    await db.query(`insert into reseller_order_items(id,business_id,order_id,inventory_item_id,quantity,unit_price_ars,line_total_ars)
+      select $1,business_id,id,$2,1,900,900 from reseller_orders where customer_name='Portal HTTP QA'`, [crypto.randomUUID(), item.id]);
   } finally { await db.close(); }
   const { handleRequest } = await import("./server.js");
   const server = createServer((req, res) => { void handleRequest(req, res); });
@@ -43,7 +46,9 @@ test("reset HTTP requires a real admin, backup and fresh preview; keeps package 
   assert.equal((await fetch(origin + "/inventory/available-reset/preview", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: "{" })).status, 400);
   const ordinary = await (await post("preview")).json() as AvailableStockResetPreview;
   assert.ok(ordinary.blockers.some(b => b.code === "reseller_assignment"));
-  const previewResponse = await post("preview", { retireResellerAssignments: true }); assert.equal(previewResponse.status, 200);
+  assert.equal((await post("preview", { cancelPendingResellerPortalOrders: "true" })).status, 400);
+  assert.equal((await post("preview", { cancelPendingResellerPortalOrders: true })).status, 400);
+  const previewResponse = await post("preview", { retireResellerAssignments: true, cancelPendingResellerPortalOrders: true }); assert.equal(previewResponse.status, 200);
   assert.match(previewResponse.headers.get("cache-control") || "", /no-store/);
   const p = await previewResponse.json() as AvailableStockResetPreview;
   assert.equal(p.blockers.length, 0); assert.equal(p.totals.protectedUnits, 2); assert.equal(p.totals.unitsToRemove, 6);
@@ -58,7 +63,7 @@ test("reset HTTP requires a real admin, backup and fresh preview; keeps package 
   assert.equal((await post("apply", { ...input, confirmation: "RESET INVENTARIO" })).status, 400);
   assert.equal((await post("apply", { ...input, retireResellerAssignments: true })).status, 400);
   const applied = await post("apply", input); assert.equal(applied.status, 200);
-  const receipt = await applied.json(); assert.deepEqual(await (await post("apply", input)).json(), receipt);
+  const receipt = await applied.json(); assert.equal(receipt.cancelledResellerPortalOrders, 1); assert.deepEqual(await (await post("apply", input)).json(), receipt);
   assert.equal((await post("apply", { ...input, requestId: crypto.randomUUID() })).status, 409);
   const legacy = await fetch(origin + "/inventory/reset-stock", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ confirmation: "RESET INVENTARIO" }) });
   assert.equal(legacy.status, 410);
