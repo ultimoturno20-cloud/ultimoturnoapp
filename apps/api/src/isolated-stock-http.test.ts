@@ -66,12 +66,13 @@ test("isolated stock HTTP: independent account, private reads and tenant-safe in
     assert.equal((await get("/auth/me")).user.businessId, data.requestId);
     assert.equal((await get("/stock")).items.length, 0);
     assert.equal((await get("/inventory/view")).items.length, 0);
-    assert.equal((await get("/resellers")).resellers.length, 0);
+    assert.equal((await fetch(origin + "/resellers", { headers: owner })).status, 410);
     assert.equal((await get("/inventory/intake-search?query=Shared%20card")).entries.length, 0);
     const ids = await fetch(origin + "/inventory/items?ids=" + centralId, { headers: owner });
     assert.equal(ids.status, 404);
-    for (const route of ["/users", "/sales", "/claims", "/purchases", "/audit", "/movements", "/order-boards", "/store-settings", `/resellers/${resellerId}`]) assert.equal((await fetch(origin + route, { headers: owner })).status, 403, route);
+    for (const route of ["/users", "/sales", "/claims", "/purchases", "/audit", "/movements", "/order-boards", "/store-settings"]) assert.equal((await fetch(origin + route, { headers: owner })).status, 403, route);
   });
+  assert.equal((await fetch(origin + `/resellers/${resellerId}`, { headers: owner })).status, 410);
   await t.test("same identity and malicious ownership hints cannot cross the business boundary", async () => {
     const response = await fetch(origin + "/inventory/intake", { method: "POST", headers: owner, body: JSON.stringify({ ...card, id: centralId, inventoryItemId: centralId, productId, variantId, ownerUserId: adminId, businessId, priceArs: 8000, quantityOnHand: 2 }) });
     assert.equal(response.status, 200);

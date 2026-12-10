@@ -35,3 +35,30 @@ Ordenes/Caja/Inventario sin llamadas al sector y portal/direct links retirados,
 admin/stock_owner y cinco anchos con teclado, estados vacio/error/carga e imagenes.
 Gate check:new, CI y revision cruzada antes del despliegue autorizado. QA aislada,
 sin operar sobre datos reales ni abrir previews con credenciales de produccion.
+
+## Implementacion
+
+Contrato64 integrado en6fa920a antes de consumidores; rama codex/retire-resellers.
+Gate despues de normalizar dispatch y antes de auth/lecturas: todos los roles
+reciben410 en las rutas retiradas. Inventario conserva resellers=[] sin consultar
+perfiles. No se modifican helpers DB ni contratos monetarios; mantenimiento de
+ordenes y reset conserva su comportamiento anterior y sus bloqueos.
+
+UI quita navegacion, montaje del sector/portal y controles de asignacion. Root
+monta solo un aviso en el portal retirado, sin API ni credenciales. Marcadores
+admin anteriores vuelven a Inicio; stock_owner termina en Cargar stock. En
+Configuracion se ocultan solo las cuentas exclusivamente reseller; las de roles
+mixtos siguen visibles y no se modifica ningun rol o cuenta persistida.
+
+QA aislada HTTP: familias/rutas/metodos y cuatro contextos (sin sesion, admin,
+stock_owner y reseller); stock, usuarios y ordenes identicos tras rechazos.
+Cancelacion de orden anterior y preview de reset siguen disponibles y conservan
+la reserva del comprador directo. Actualizadas regresiones de inventario e
+islamiento para el retiro intencional de resellers. Tipos y12 checks enfocados OK.
+
+Chrome con API/PGlite nuevos, no mocks operativos: admin/stock_owner y marcadores,
+Ordenes/Inventario/Caja sin llamadas al sector, mantenimiento de cancelacion y
+reset funcionando. Portal en320/390/768/1440/1788 sin login/API, sin desborde y
+teclado/reduced motion. Configuracion verifica cuenta pura oculta y cuenta mixta
+visible (overlay sintetico de lectura, sin cambiar roles). Resultados completos
+del gate/CI y revision final se registran en PR antes del despliegue autorizado.
