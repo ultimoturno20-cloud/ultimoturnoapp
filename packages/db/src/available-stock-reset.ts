@@ -10,6 +10,20 @@ function fail(message: string, statusCode = 409): never { throw Object.assign(ne
 function admin(actor: AuthenticatedUser) { if (!actor.roles?.includes("admin")) fail("Se requiere administrador.", 403); }
 function id(value: unknown) { if (typeof value !== "string" || !uuid.test(value)) fail("Identificador invalido.", 400); }
 
+// Preparation only records receipts. A consistent MVCC snapshot lets normal
+// inventory traffic continue; apply revalidates its hash under exclusive locks.
+async function preparation<T>(db: PGlite, actor: AuthenticatedUser, work: (tx: PGlite) => Promise<T>) {
+  admin(actor);
+  return inventoryTransaction(db, async tx => {
+    await tx.exec("set transaction isolation level repeatable read");
+    // Take the receipt-write lock first, matching apply's lock order. Otherwise
+    // apply could hold receipts while waiting for our inventory reads, and our
+    // final receipt INSERT would wait for apply. Ordinary receipt writes coexist.
+    await tx.exec("lock table idempotency_keys in row exclusive mode");
+    return work(tx);
+  });
+}
+
 // These short, coarse table locks also cover writers that do not use a reset
 // lease. ACCESS EXCLUSIVE also blocks ordinary SELECTs: legacy intake computes
 // absolute quantities from a read, so merely blocking DML would resurrect units.
@@ -134,7 +148,7 @@ async function validatePreview(tx: PGlite, actor: AuthenticatedUser, previewId: 
 
 export async function previewAvailableStockReset(db: PGlite, actor: AuthenticatedUser, retireResellerAssignments = false): Promise<AvailableStockResetPreview> {
   if (typeof retireResellerAssignments !== "boolean") fail("Opcion de asignaciones invalida.", 400);
-  return locked(db, actor, async tx => {
+  return preparation(db, actor, async tx => {
     const state = await snapshot(tx, actor, retireResellerAssignments);
     const preview: AvailableStockResetPreview = { version: 1, businessId: actor.businessId, scope: "central_active_inventory",
       previewId: crypto.randomUUID(), snapshotHash: state.hash, generatedAt: new Date().toISOString(),
@@ -146,7 +160,7 @@ export async function previewAvailableStockReset(db: PGlite, actor: Authenticate
 }
 
 export async function backupAvailableStockReset(db: PGlite, actor: AuthenticatedUser, input: { previewId: string; snapshotHash: string }) {
-  return locked(db, actor, async tx => {
+  return preparation(db, actor, async tx => {
     const state = await validatePreview(tx, actor, input.previewId, input.snapshotHash);
     // Only a digest is persisted. A random 256-bit bearer receipt is bound to
     // this actor/business/preview; it is never written to audit or logs.
