@@ -101,3 +101,53 @@ nunca sobrescribir un inventario que ya recibio nuevas ventas o escaneos.
 
 Sin borrado real ni despliegue en esta etapa. Integracion humana del contrato
 antes de implementar consumidores, conforme AGENTS.md.
+
+## Implementacion dependiente (rama codex/available-stock-reset)
+
+Contrato #58 integrado con autorizacion humana en 9d7971d; public-status confirmo
+ese SHA. Implementacion para revision, sin ejecutar el reset real ni desplegar
+estos consumidores. El endpoint y helper legacy rechazan con 410.
+
+Preview y respaldo solo guardan preparaciones en idempotency_keys existente;
+no llaman listSales, expireStoreOrders ni sincronizaciones. Snapshot completo,
+lecturas con orden estable y hash SHA-256; reservas comparadas por item y orden,
+incluyendo FREE con item. FREE sin item es un regalo valido, no un compromiso
+de inventario. Otras lineas pendientes sin ficha requieren revision.
+
+Precision del recibo: implementado como comprobante opaco aleatorio de 256 bits,
+autenticado por el servidor contra su hash persistido y el contexto actor/negocio/
+preview/snapshot. No se usa una firma autocontenida ni se crean secretos de
+configuracion nuevos; el token original nunca se persiste ni se incluye en el
+archivo descargado, auditoria o logs. Este mecanismo conserva el vinculo y
+rechazo de falsificaciones previstos por el contrato. Solo el archivo JSON de
+cantidades se descarga; no compradores ni credenciales.
+
+Se usa ACCESS EXCLUSIVE sobre tablas de inventario/dependencias durante cada
+transaccion. Bloquea tambien SELECT: las altas existentes calculan cantidades
+absolutas leyendo stock. EXCLUSIVE no bastaria. Estos locks son de tabla,
+afectan brevemente lecturas/escrituras de otros negocios aunque sus datos no
+se modifican. lock_timeout 1.5s devuelve conflicto sin cambios si no puede
+adquirirlos. El trabajo dentro del lock no hace HTTP; movimientos y update son
+SQL por lote. Previews/respaldos tambien necesitan esa ventana consistente.
+
+Apply registra movimientos negativos, auditoria antes/despues y recibo en una
+transaccion. Actualiza solo on_hand del stock central activo; nunca reserved,
+ordenes o precios. Invalida snapshot persistido y cache API. Idempotencia ligada
+a actor y payload exacto, comprobada antes de vencimiento y frescura para que
+una respuesta perdida pueda recuperarse incluso despues de una nueva carga.
+
+UI en Administracion, reemplazando el reset anterior. File System Access guarda
+el archivo antes de habilitar confirmar; en navegadores sin esa API la descarga
+tradicional exige ademas confirmar explicitamente que se guardo el archivo.
+Cancelacion/fallo de guardado no habilita aplicar. Reintento tras respuesta
+perdida conserva ID y payload, incluso vencida la vista previa.
+
+QA: fixtures PGlite nuevos para preservacion de paquetes/precios/imagenes,
+cancelacion/pago tras carga nueva, scopes, FREE, conflictos, expiracion,
+idempotencia y rollback forzado. HTTP con admin real, negativos, legacy410 y
+no-store. Chrome con datos sinteticos en 320/390/768/1440/1788, teclado,
+movimiento reducido, bloqueos, expiracion, descarga fallida y respuesta perdida.
+Job reset-postgres de CI usa PostgreSQL17 descartable en localhost, sin secretos
+ni URL operativa: dos conexiones y pg_locks verifican lectores previos/durante
+el reset, conflicto de snapshot y rollback por lock_timeout. Su resultado debe
+ser verde antes de integrar o autorizar operacion real.

@@ -1,4 +1,5 @@
 export { getPendingOrderLabels } from "./pending-order-labels.js";
+export { previewAvailableStockReset, backupAvailableStockReset, applyAvailableStockReset } from "./available-stock-reset.js";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5583,53 +5584,9 @@ export async function adjustInventoryQuantity(
   return updated;
 }
 
-export async function resetInventoryStock(db: PGlite, actor: AuthenticatedUser): Promise<InventoryResetResult> {
-  const rows = await db.query<Record<string, unknown>>(`
-    select id, sku, quantity_on_hand, quantity_reserved
-    from inventory_items
-    where business_id = $1
-      and active = true
-      and (quantity_on_hand <> 0 or quantity_reserved <> 0)
-  `, [actor.businessId]);
-  const touchedSkus = rows.rows.length;
-  const unitsCleared = rows.rows.reduce((sum, row) => sum + Number(row.quantity_on_hand || 0), 0);
-  const reservationsCleared = rows.rows.reduce((sum, row) => sum + Number(row.quantity_reserved || 0), 0);
-  if (!touchedSkus) return { touchedSkus, unitsCleared, reservationsCleared };
-
-  const runId = crypto.randomUUID();
-  await inventoryTransaction(db, async (db) => {
-    for (const row of rows.rows) {
-      const quantity = Number(row.quantity_on_hand || 0);
-      if (!quantity) continue;
-      await db.query(`
-        insert into inventory_movements (
-          id, business_id, inventory_item_id, movement_type, quantity_delta,
-          reference_type, reference_id, idempotency_key, note, created_by
-        )
-        values ($1, $2, $3, 'manual_adjustment', $4, 'admin_reset', $5, $6, $7, $8)
-      `, [
-        crypto.randomUUID(),
-        actor.businessId,
-        String(row.id),
-        -quantity,
-        runId,
-        `movement-inventory-reset-${runId}-${String(row.id)}`,
-        `Reset de inventario a cero desde Admin${String(row.sku || "") ? ` (${String(row.sku)})` : ""}`,
-        actor.id
-      ]);
-    }
-    await db.query(`
-      update inventory_items
-      set quantity_on_hand = 0,
-          quantity_reserved = 0,
-          updated_at = now()
-      where business_id = $1
-        and active = true
-        and (quantity_on_hand <> 0 or quantity_reserved <> 0)
-    `, [actor.businessId]);
-    await writeAudit(db, actor, "inventory.reset_stock", "inventory", runId, { touchedSkus, unitsCleared, reservationsCleared }, { touchedSkus, totalUnits: 0, reservedUnits: 0 });
-  });
-  return { touchedSkus, unitsCleared, reservationsCleared };
+/** @deprecated Use preview/backup/apply; never clear reservations. */
+export async function resetInventoryStock(_db: PGlite, _actor: AuthenticatedUser): Promise<InventoryResetResult> {
+  throw Object.assign(new Error("El reinicio anterior esta deshabilitado. Usa la vista previa y el respaldo del disponible."), { statusCode: 410 });
 }
 
 export async function listSales(db: PGlite, businessId = demoBusinessId, saleId?: string): Promise<{ sales: SaleRecord[] }> {

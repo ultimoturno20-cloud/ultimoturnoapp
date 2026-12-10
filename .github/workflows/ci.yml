@@ -32,3 +32,36 @@ jobs:
       - run: npm test
       - run: npm run db:verify
       - run: npm run build
+
+  reset-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: reset_qa
+          POSTGRES_USER: reset_qa
+          POSTGRES_PASSWORD: disposable_qa_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U reset_qa -d reset_qa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node --import tsx --test tools/available-stock-reset-postgres.test.ts
+        env:
+          RESET_TEST_POSTGRES_URL: postgresql://reset_qa:disposable_qa_only@127.0.0.1:5432/reset_qa

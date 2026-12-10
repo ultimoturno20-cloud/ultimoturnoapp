@@ -28,6 +28,7 @@ import "./operational-workspace.css";
 import { adminViewPaths as viewPaths, adminViewFromUrl, isAdminPath, isResellerPortalPath, type AdminView as View } from "./admin-routing.js";
 import { retireLegacyStockWorker } from "./legacy-stock-worker.js";
 import { StoreSettingsPanel } from "./store-settings.js";
+import { AvailableStockResetPanel } from "./available-stock-reset.js";
 import { MaultPanel, type MaultPanelHandle } from "./mault-panel.js";
 import { storePriceChangeKey } from "./store-admin-state.js";
 import { Trophy } from "lucide-react";
@@ -198,12 +199,6 @@ type ManagedUser = {
   roles: string[];
   lastLoginAt?: string;
   createdAt: string;
-};
-
-type InventoryResetResult = {
-  touchedSkus: number;
-  unitsCleared: number;
-  reservationsCleared: number;
 };
 
 type MovementRow = {
@@ -1657,25 +1652,6 @@ function App() {
     }
   }
 
-  async function resetInventoryStockFromAdmin() {
-    const confirmation = window.prompt(`Esto pone en cero TODO el stock disponible y reservado del inventario actual (${stock.summary.totalSkus.toLocaleString("es-AR")} SKUs / ${stock.summary.totalUnits.toLocaleString("es-AR")} unidades).\n\nNo borra cartas, precios, imagenes ni categorias.\n\nEscribi RESET INVENTARIO para confirmar:`);
-    if (confirmation === null) return;
-    if (confirmation !== "RESET INVENTARIO") {
-      showError(new Error("Reset cancelado: confirmacion incorrecta."));
-      return;
-    }
-    try {
-      const { result } = await api<{ result: InventoryResetResult }>("/inventory/reset-stock", {
-        method: "POST",
-        body: { confirmation }
-      });
-      showMessage(`Inventario en cero: ${result.unitsCleared.toLocaleString("es-AR")} unidad(es), ${result.reservationsCleared.toLocaleString("es-AR")} reserva(s), ${result.touchedSkus.toLocaleString("es-AR")} SKU(s).`);
-      await refresh();
-    } catch (nextError) {
-      showError(nextError);
-    }
-  }
-
   async function forceProductImage(manualUrl?: string) {
     if (!editingId || productImageForcing) return;
     const mode = manualUrl === undefined ? "auto" : "manual";
@@ -3105,7 +3081,7 @@ function App() {
           onRepairPriceChartingImage={(priceChartingId) => void repairPriceChartingQualityImage(priceChartingId)}
           onRepairPriceChartingImageManual={promptPriceChartingQualityImageUrl}
           onPriceChartingBackfillChange={setPriceChartingImageBackfillRunning}
-          onResetInventoryStock={() => void resetInventoryStockFromAdmin()}
+          resetInventoryPanel={<AvailableStockResetPanel request={api} onApplied={refresh} />}
         />
       ) : null}
       {view === "movements" ? <OperationalHistoryView ref={historyView} request={api} readAndApply={adminApi.readAndApply} revision={adminApi.revision} invalidate={adminApi.invalidate} movementLabel={movementLabel} auditLabel={auditLabel} /> : null}
@@ -7181,7 +7157,7 @@ function AdminView(props: {
   onRepairPriceChartingImage: (priceChartingId: string) => void;
   onRepairPriceChartingImageManual: (item: ImageDatabaseQuality["failedImages"][number]) => void;
   onPriceChartingBackfillChange: (running: boolean) => void;
-  onResetInventoryStock: () => void;
+  resetInventoryPanel: React.ReactNode;
   users: ManagedUser[];
   onUserCreated: (user: ManagedUser) => void;
 }) {
@@ -7569,13 +7545,7 @@ function AdminView(props: {
           <div className="admin-stat-row"><span>Sin PriceCharting</span><strong>{props.quality.missingPriceCharting.toLocaleString("es-AR")}</strong></div>
           <div className="admin-stat-row"><span>Sin imagen</span><strong>{props.quality.missingImage.toLocaleString("es-AR")}</strong></div>
           <button className="primary-action" onClick={props.onGoImport}><Icon name="import" />Ir a Importar</button>
-          <div className="admin-danger-zone">
-            <div>
-              <strong>Reset de inventario</strong>
-              <span>Pone unidades y reservas en cero. Conserva cartas, precios, imagenes y categorias.</span>
-            </div>
-            <button className="secondary-action danger-action" disabled={props.stockSummary.totalUnits === 0 && props.stockSummary.reservedUnits === 0} onClick={props.onResetInventoryStock}><Icon name="close" />Resetear stock</button>
-          </div>
+          {props.resetInventoryPanel}
         </section>
 
         <section className="panel admin-card">
