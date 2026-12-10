@@ -1,5 +1,7 @@
 import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import crypto from "node:crypto";
+import { previewAvailableStockReset, backupAvailableStockReset, applyAvailableStockReset } from "@ultimoturno/db";
+import type { AvailableStockResetApplyInput } from "@ultimoturno/domain";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -131,7 +133,6 @@ import {
   refreshCardIndexFromPriceChartingBatch,
   refreshActiveClaimPricesFromPriceCharting,
   refreshCardIndexFromPriceCharting,
-  resetInventoryStock,
   repairInventorySalePrices,
   resolveResellerStockRequest,
   returnResellerStock,
@@ -4575,12 +4576,34 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
     }
 
     if (url.pathname === "/inventory/reset-stock" && request.method === "POST") {
-      const body = await readJson<{ confirmation?: string }>(request);
-      if (body.confirmation !== "RESET INVENTARIO") {
-        sendJson(response, 400, { error: "Confirmacion invalida. Escribi RESET INVENTARIO para poner el stock en cero." });
-        return;
+      sendJson(response, 410, { error: "El reinicio anterior esta deshabilitado. Usa la vista previa y el respaldo del disponible." });
+      return;
+    }
+
+    if (url.pathname.startsWith("/inventory/available-reset/")) {
+      response.setHeader("Cache-Control", "no-store");
+      if (!sessionUser?.roles.includes("admin")) {
+        sendJson(response, sessionUser ? 403 : 401, { error: "Inicia sesion como administrador." }); return;
       }
-      sendJson(response, 200, { result: await resetInventoryStock(db, user) });
+      if (request.method !== "POST") { sendJson(response, 405, { error: "Usa POST." }); return; }
+      const action = url.pathname.slice("/inventory/available-reset/".length);
+      const body = await readJson<Record<string, unknown>>(request, 4096).catch(error => {
+        if (error instanceof SyntaxError) throw Object.assign(new Error("Datos del reinicio invalidos."), { statusCode: 400 });
+        throw error;
+      });
+      const allowed = action === "preview" ? [] : action === "backup" ? ["previewId", "snapshotHash"]
+        : action === "apply" ? ["previewId", "snapshotHash", "backupReceipt", "requestId", "confirmation"] : null;
+      if (!allowed) { sendJson(response, 404, { error: "Accion desconocida." }); return; }
+      if (!body || Array.isArray(body) || typeof body !== "object" || Object.keys(body).some(k => !allowed.includes(k))
+        || allowed.some(k => typeof body[k] !== "string") || (action !== "preview" && !/^[a-f0-9]{64}$/.test(String(body.snapshotHash)))) {
+        sendJson(response, 400, { error: "Datos del reinicio invalidos." }); return;
+      }
+      if (action === "preview") sendJson(response, 200, await previewAvailableStockReset(db, sessionUser));
+      else if (action === "backup") sendJson(response, 200, await backupAvailableStockReset(db, sessionUser, body as { previewId: string; snapshotHash: string }));
+      else {
+        const receipt = await applyAvailableStockReset(db, sessionUser, body as AvailableStockResetApplyInput);
+        stockReadCache.delete(sessionUser.businessId); sendJson(response, 200, receipt);
+      }
       return;
     }
 

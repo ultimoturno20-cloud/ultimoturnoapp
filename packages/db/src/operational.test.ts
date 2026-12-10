@@ -656,7 +656,9 @@ describe("operational inventory database", () => {
       lines: [{ inventoryItemId: item.id, quantity: 2, unitPriceArs: 2500 }]
     }, user);
 
-    await resetInventoryStock(db, user);
+    await assert.rejects(resetInventoryStock(db, user), /deshabilitado/);
+    // Reproduce historical corruption in this synthetic fixture only.
+    await db.query("update inventory_items set quantity_on_hand=0,quantity_reserved=0 where id=$1", [item.id]);
     const completed = await completeReservationSale(db, reservation.id, user);
     const stock = await listStockForBusiness(db, user.businessId);
     const reservationRows = await db.query<{ status: string }>("select status from reservations where external_cart_id = $1", [reservation.id]);
