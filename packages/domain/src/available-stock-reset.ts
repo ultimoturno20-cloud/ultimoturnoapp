@@ -21,6 +21,21 @@ export type AvailableStockResetRow = {
   quantityOnHandAfter: number;
 };
 
+export type AvailableStockResetPreviewInput = {
+  retireResellerAssignments?: boolean;
+  /** Explicit opt-in. Only unpaid pending portal orders using this central
+   * stock may be cancelled; direct/converted/paid orders remain unchanged. */
+  cancelPendingResellerPortalOrders?: boolean;
+};
+
+export type AvailableStockResetPortalOrder = {
+  id: string;
+  resellerUserId: string;
+  status: "pending";
+  updatedAt: string;
+  lines: Array<{ id: string; inventoryItemId: string; quantity: number }>;
+};
+
 export type AvailableStockResetPreview = {
   version: 1;
   businessId: string;
@@ -33,6 +48,8 @@ export type AvailableStockResetPreview = {
   /** Explicit choice, bound to this preview and backup. Never inferred by apply. */
   retireResellerAssignments?: boolean;
   resellerRetirement?: { assignments: number; resellers: number; units: number };
+  cancelPendingResellerPortalOrders?: boolean;
+  resellerPortalCancellation?: { orders: number; units: number; orderIds: string[] };
   totals: {
     items: number;
     itemsToChange: number;
@@ -46,7 +63,8 @@ export type AvailableStockResetPreview = {
 };
 
 /** The downloadable, private recovery artifact contains no customer details.
- * Products, variants, prices and orders stay in the database, unchanged. */
+ * Products, variants and prices stay unchanged. Opted-in portal cancellations
+ * retain their rows/lines and include their previous status here. */
 export type AvailableStockResetBackup = {
   version: 1;
   preview: AvailableStockResetPreview;
@@ -62,6 +80,7 @@ export type AvailableStockResetBackup = {
     quantityAssigned: number; quantitySold: number; quantityReturned: number;
     unitsToRetire: number; updatedAt: string;
   }>;
+  resellerPortalOrdersBefore?: AvailableStockResetPortalOrder[];
 };
 
 export type AvailableStockResetApplyInput = {
@@ -82,6 +101,7 @@ export type AvailableStockResetReceipt = {
   protectedUnits: number;
   retiredResellerAssignments?: number;
   retiredResellerUnits?: number;
+  cancelledResellerPortalOrders?: number;
 };
 
 /** This checks quantities only. It is not permission to apply a reset:
