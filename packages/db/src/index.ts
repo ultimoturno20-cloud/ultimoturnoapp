@@ -21,6 +21,7 @@ export { listLotQuotes, getLotQuote, saveLotQuote } from "./lot-quotes.js";
 export { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies,
   recordMaultResolution, maultPolicyReasons, applyMaultCopies, previewMaultSample, saveMaultCopyImage, requireMaultAdmin, listMaultQueue, refreshMaultPriceReferences } from "./mault-intake.js";
 export type { MaultConnection } from "./mault-intake.js";
+export { previewMaultPricedIntake, applyMaultPricedIntake, getMaultPricedPreviewIds, getMaultPricedReceipt } from "./mault-priced-intake.js";
 export { searchInventoryIntakeCandidates } from "./inventory-intake-search.js";
 import { guardStoreOrder } from "./store-checkout.js";
 import { type ClosedClaimExport, formatClaimLabelCard, allocateClaimBuyerUnits, normalizeClaimBuyerKey } from "@ultimoturno/domain";
@@ -4422,7 +4423,7 @@ export async function listStockForActor(db: PGlite, actor: AuthenticatedUser): P
 }
 
 // Playable cards ("jugables" tag) sell at the tournament price from CoolStuff; collection cards at TCGplayer market.
-function inventoryReferencePrice(item: DbStockRow): { usd: number; source: "pricecharting" | "tcgplayer" | "coolstuff"; label: string } | null {
+export function inventoryReferencePrice(item: Pick<DbStockRow, "priceReferences" | "tags">): { usd: number; source: "pricecharting" | "tcgplayer" | "coolstuff"; label: string } | null {
   const coolstuffUsd = Number(item.priceReferences.coolstuff.usd || 0);
   if (coolstuffUsd > 0 && /jugable/i.test(item.tags || "")) return { usd: coolstuffUsd, source: "coolstuff", label: "CoolStuff (jugable)" };
   const tcgplayer = item.priceReferences.tcgplayer;
@@ -4435,7 +4436,7 @@ function inventoryReferencePrice(item: DbStockRow): { usd: number; source: "pric
   return null;
 }
 
-function recommendedInventorySalePriceArs(referenceUsd: number, blueRateSell: number): number {
+export function recommendedInventorySalePriceArs(referenceUsd: number, blueRateSell: number): number {
   const converted = referenceUsd * blueRateSell;
   if (!Number.isFinite(converted) || converted <= 0) return minimumSalePriceArs;
   return Math.max(minimumSalePriceArs, Math.ceil(converted / 100) * 100);

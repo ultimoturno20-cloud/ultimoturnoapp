@@ -48,10 +48,16 @@ calculada con las etiquetas finales del lote, independientemente de su orden.
 
 ## Secuencia y validacion
 
-Integrar este contrato tras revision y aprobacion humana antes de implementar
-los nuevos endpoints/helpers. Actualizar luego el PR #70 para usar este flujo
-sin repetir seleccion ni confirmacion de Mault. El contrato por si solo no
-crea endpoints, no carga copias ni establece precios reales.
+Contrato integrado con autorizacion humana en PR #71, main/produccion cc8de32.
+PR #70 implementa ahora los endpoints/helpers y el boton sin repetir seleccion
+ni confirmacion de Mault; pendiente de integracion y publicacion funcional.
+Preview y recibos usan idempotency_keys existente, ligados a actor/negocio.
+La cotizacion resuelve catalogos sin crear productos y reutiliza prioridad y
+redondeo del reparador de UT. Una transaccion corta revalida la revision bajo
+locks de inventario/referencias antes de guardar; no incluye llamadas de red.
+Los locks tambien cubren lectores legacy que luego escriben cantidades absolutas.
+Los precios anteriores acordados en ordenes no se tocan; no hay migraciones,
+configuracion automatica, reparacion global ni workers nuevos.
 La implementacion requiere QA sintetico: nueva ficha sin precio, existente con
 precio desactualizado, referencias exactas/ambiguas/faltantes, dinero/redondeo,
 ordenes previas intactas, scopes negativos, rollback, cambios concurrentes e
