@@ -1,4 +1,5 @@
 export { getPendingOrderLabels } from "./pending-order-labels.js";
+export { maultFullReadCheckpoint, reconcileMaultReadPage } from "./mault-reconciliation.js";
 export { previewAvailableStockReset, backupAvailableStockReset, applyAvailableStockReset } from "./available-stock-reset.js";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";

@@ -31,6 +31,7 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
   const [sample,setSample]=useState<MaultSamplePreview|null>(null);
   const [reading,setReading]=useState(false),[progress,setProgress]=useState("");
   const active=useRef(false),stopReading=useRef(false),mounted=useRef(true);
+  const pageRequestVersion=useRef(0);
   const [tagTexts,setTagTexts]=useState<Record<string,string>>({});
   const [failedImages,setFailedImages]=useState<Set<string>>(new Set());
   const [imageErrors,setImageErrors]=useState<Record<string,string>>({}),[imagesLoading,setImagesLoading]=useState(false),[imageRetry,setImageRetry]=useState(0);
@@ -38,13 +39,14 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
   const imageKey=(row:MaultCopyView)=>JSON.stringify([row.copyId,maultCopyFingerprint(row.copy),row.copy.name,row.copy.setName]);
   const imagePageKey=page?JSON.stringify([filter,offset,page.copies.map(imageKey)]):"";
   const failedImageKey=[...failedImages].sort().join("|");
-  async function refresh(loadDraft=false) {
+  async function refresh(loadDraft=false,nextOffset=offset) {
+    const requestVersion=++pageRequestVersion.current;
     const result=await request<Status>("/integrations/mault/status");
-    if(!mounted.current)return;
+    if(!mounted.current||requestVersion!==pageRequestVersion.current)return;
     setStatus(result);
     if(loadDraft||!status){setDraft(result.config);setVersion(result.version);setTagTexts({});}
-    const next=await request<Page>(`/integrations/mault/preview?status=${filter}&offset=${offset}`);
-    if(mounted.current)setPage(next);
+    const next=await request<Page>(`/integrations/mault/preview?status=${filter}&offset=${nextOffset}`);
+    if(mounted.current&&requestVersion===pageRequestVersion.current)setPage(next);
   }
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;stopReading.current=true;};},[]);
   useEffect(()=>{
@@ -55,9 +57,9 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
     return()=>controller.abort();
   },[request]);
   useEffect(()=>{
-    const controller=new AbortController();setPage(null);
-    void request<Page>(`/integrations/mault/preview?status=${filter}&offset=${offset}`,{signal:controller.signal}).then(result=>{if(!controller.signal.aborted)setPage(result);})
-      .catch(error=>{if(!controller.signal.aborted)setFeedback(error instanceof Error?error.message:"No pudimos mostrar las cartas. Usá Actualizar estado para reintentar.");});
+    const controller=new AbortController(),requestVersion=++pageRequestVersion.current;setPage(null);
+    void request<Page>(`/integrations/mault/preview?status=${filter}&offset=${offset}`,{signal:controller.signal}).then(result=>{if(!controller.signal.aborted&&requestVersion===pageRequestVersion.current)setPage(result);})
+      .catch(error=>{if(!controller.signal.aborted&&requestVersion===pageRequestVersion.current)setFeedback(error instanceof Error?error.message:"No pudimos mostrar las cartas. Usá Actualizar estado para reintentar.");});
     return()=>controller.abort();
   },[filter,offset,request]);
   useEffect(()=>{
@@ -99,10 +101,11 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
   }
   useImperativeHandle(ref,()=>({refresh:async()=>{if(!active.current&&!imagePending.current)await refresh(false);}}));
   async function readEverything(){
+    setSelected([]);setCondition(false);setOffset(0);
     stopReading.current=false;imageAttempts.current.clear();setImageErrors({});setReading(true);setProgress("Conectando con Mault…");
     try{
       const result=await readAllMault(request,(_pages,copies)=>{if(mounted.current)setProgress(`${copies} copias recibidas de Mault en esta lectura.`);},()=>stopReading.current);
-      if(mounted.current){await refresh();setFeedback(result.complete?"Listado actualizado. Ahora podés elegir las copias que querés cargar. El stock y los precios siguen iguales.":"Lectura detenida y avance guardado. Pulsá Traer cartas de Mault para continuar desde ahí.");}
+      if(mounted.current){await refresh(false,0);setFeedback(result.complete?"Listado actualizado con Mault. Las copias que ya no existen allí se retiraron de este listado. El stock, los precios y el historial de ingresos se conservan.":"Lectura detenida y avance guardado. Pulsá Traer cartas de Mault para continuar desde ahí.");}
     }finally{if(mounted.current)setReading(false);}
   }
   const money=(value:number|null,currency:string)=>value==null?"Sin precio":new Intl.NumberFormat("es-AR",{style:"currency",currency}).format(value);
@@ -113,7 +116,7 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
   function cardList(selectable:boolean){return <>
     <p className="mault-image-progress" role="status">{imagesLoading?"Buscando imágenes de estas cartas por nombre, número y expansión…":"Las imágenes se vinculan por nombre, número y expansión, respetando el idioma. Las coincidencias dudosas quedan para revisar."}</p>
     {!page&&<p role="status">Cargando cartas…</p>}
-    {page&&!page.copies.length&&<p className="mault-empty">{total?"No hay cartas en esta página.":filter!=="all"?"No hay cartas con este estado.":"Todavía no hay cartas en el listado. Traé las cartas de Mault para empezar."}</p>}
+    {page&&!page.copies.length&&<p className="mault-empty">{total?"No hay cartas en esta página.":filter!=="all"?"No hay cartas con este estado.":"No hay copias en el listado actual. Traé las cartas de Mault para comprobarlo o actualizarlo después de escanear."}</p>}
     <div className="mault-copy-list" aria-label={selectable?"Cartas para elegir":"Cartas registradas desde Mault"}>{page?.copies.map(row=><article key={row.copyId}>
       {selectable?<label className="mault-check"><input type="checkbox" aria-label={`Seleccionar ${row.copy.name}`} checked={selected.includes(row.copyId)} disabled={busy||Boolean(row.appliedAt)||(!selected.includes(row.copyId)&&selected.length>=3)} onChange={event=>{setSample(null);setNotCounted(false);setCondition(false);setSelected(previous=>event.target.checked?[...previous,row.copyId]:previous.filter(id=>id!==row.copyId));}}/><strong>{row.copy.name}</strong></label>:<strong>{row.copy.name}</strong>}
       <div className="mault-copy-detail">{maultResolvedImageMatches(row.copy,row.resolved)&&!failedImages.has(row.resolved.imageUrl)?<img loading="lazy" src={row.resolved.imageUrl} alt={`${row.copy.name} · ${row.copy.language}`} onError={()=>setFailedImages(previous=>new Set([...previous,row.resolved!.imageUrl]))}/>:<span className="mault-no-image">{imageErrors[row.copyId]?"Revisar imagen":row.resolved?"Imagen no disponible":imagesLoading&&!row.appliedAt?"Buscando imagen":"Imagen pendiente"}</span>}
@@ -150,7 +153,7 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
         <div className="mault-summary">{Object.entries(labels).map(([key,label])=><span key={key}>{label}: <strong>{status.totals[key]||0}</strong></span>)}</div><div className="mault-toolbar">{filterControl}<button type="button" className="secondary-action" onClick={()=>setTab("intake")}>Ir a cargar stock</button></div>{cardList(false)}
       </>:<>
         <p className="mault-help">La carga asistida agrega hasta tres copias por vez a cartas que ya tienen ficha y precio en UltimoTurno. Conserva sus precios de venta. Cada entrada de Mault representa una copia física.</p>
-        <section className="mault-step"><h3>1. Traé el listado de Mault</h3><p>Este botón lee todas las páginas y actualiza la lista de abajo. El stock y los precios se mantienen iguales.</p><div className="mault-toolbar"><button type="button" className="primary-action" disabled={busy||!status.configured||!status.config.enabled} onClick={()=>void act(readEverything)}>{reading?"Trayendo cartas de Mault…":"Traer cartas de Mault"}</button>{reading&&<button type="button" className="secondary-action" onClick={()=>{stopReading.current=true;setProgress(previous=>previous+" Deteniendo la lectura actual…");}}>Detener lectura</button>}</div>
+        <section className="mault-step"><h3>1. Traé el listado de Mault</h3><p>Lee el listado completo y, al terminar, retira de esta pantalla las copias que ya no existen en Mault. Conserva el stock, los precios y el historial de ingresos.</p><div className="mault-toolbar"><button type="button" className="primary-action" disabled={busy||!status.configured||!status.config.enabled} onClick={()=>void act(readEverything)}>{reading?"Trayendo cartas de Mault…":"Traer cartas de Mault"}</button>{reading&&<button type="button" className="secondary-action" onClick={()=>{stopReading.current=true;setProgress(previous=>previous+" Deteniendo la lectura actual…");}}>Detener lectura</button>}</div>
           {(!status.configured||!status.config.enabled)&&<button type="button" className="secondary-action" disabled={busy} onClick={()=>setTab("connection")}>Revisar conexión y colecciones</button>}
           {progress&&<p role="status" aria-live="polite">{progress}</p>}<p>{status.baselineComplete&&!status.morePages?"El listado está completo. Podés elegir las copias para cargar.":"Falta completar la lectura. El avance se guarda para que puedas continuar si se interrumpe."}</p>
         </section>
