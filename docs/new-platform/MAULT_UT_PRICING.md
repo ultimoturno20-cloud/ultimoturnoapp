@@ -16,12 +16,15 @@ ficha previa en el nuevo flujo del PR #70. No modifica otros flujos legacy.
 - POST /integrations/mault/priced/apply: MaultPricedIntakeApplyInput.
   El servidor recupera el lote y su cotizacion ligados a actor/negocio, vencimiento
   y hash. No acepta precios, IDs de inventario ni identidad enviados por cliente.
-  Revalida fuente, identidad, imagen, referencias, cambio, coincidencia de ficha
+  Revalida fuente, identidad, imagen, referencias, cambio, estado de precio y coincidencia de ficha
   y cotizacion antes de confirmar; si cambiaron, rechaza sin mutaciones parciales.
 - MaultPricedIntakeReceipt registra cantidades y precio por item distinto.
   Repetir requestId devuelve el recibo original; otra solicitud para una copia
   ya ingresada no vuelve a sumar ni a cambiar su precio. Conflictos de payload
   o identidad fallan. Stock, precio, recibo y auditoria son atomicos.
+  pricedItems solo incluye items con cantidad nueva agregada: una solicitud nueva
+  con solo repeticiones devuelve []; reintentar el mismo requestId devuelve su
+  recibo original, incluidos los precios de ese ingreso, sin recalcularlos.
 
 ## Reglas que debe reutilizar la implementacion
 

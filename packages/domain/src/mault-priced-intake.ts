@@ -51,7 +51,9 @@ export type MaultPricedIntakeReceipt = {
   previewId: string;
   imported: number;
   repeated: number;
-  /** One entry per distinct touched item, even for repeated copies. */
+  /** One entry per item with newly added units (quantityAdded > 0).
+   * A new request with repeated-only copies returns []; retrying the SAME
+   * requestId returns its original receipt/quoted prices, not live prices. */
   pricedItems: Array<{
     inventoryItemId: string;
     quantityAdded: number;
