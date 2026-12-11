@@ -90,9 +90,9 @@ export async function listMaultCopies(db: PGlite, actor: AuthenticatedUser, inpu
   const status = input.status || "all", offset = input.offset || 0;
   if (!statuses.includes(status) || !Number.isSafeInteger(offset) || offset < 0) fail("Filtro Mault invalido.");
   if (input.ids && (!input.ids.length || input.ids.length > 10 || input.ids.some(id => typeof id !== "string" || !id || id.length > 200))) fail("Seleccion Mault invalida (1 a 10 copias).");
-  const rows = await db.query<CopyRow>(`select ${columns} from mault_copies where business_id=$1 and ($2='all' or status=$2)
+  const rows = await db.query<CopyRow>(`select ${columns} from mault_copies where business_id=$1 and not(reasons @> '["source_missing"]'::jsonb) and ($2='all' or status=$2)
     and ($3::text[] is null or copy_id=any($3)) order by updated_at,copy_id limit 50 offset $4`, [actor.businessId, status, input.ids || null, offset]);
-  const totals = await db.query<{ status: string; count: number }>("select status,count(*)::integer as count from mault_copies where business_id=$1 group by status", [actor.businessId]);
+  const totals = await db.query<{ status: string; count: number }>("select status,count(*)::integer as count from mault_copies where business_id=$1 and not(reasons @> '[\"source_missing\"]'::jsonb) group by status", [actor.businessId]);
   return { copies: rows.rows.map(view), totals: Object.fromEntries(totals.rows.map(r => [r.status, Number(r.count)])), offset, limit: 50 };
 }
 export async function recordMaultResolution(db: PGlite, actor: AuthenticatedUser, copy: MaultIntakeCopy,
@@ -102,6 +102,7 @@ export async function recordMaultResolution(db: PGlite, actor: AuthenticatedUser
   const result = await db.query(`update mault_copies set resolved=$3::jsonb,reasons=$4::jsonb,
     status=case when status='baseline' then 'baseline' when $3::jsonb is not null and jsonb_array_length($4::jsonb)=0 then 'ready' else 'review' end,
     updated_at=clock_timestamp() where business_id=$1 and copy_id=$2 and observed_fingerprint=$5 and applied_at is null
+    and not(reasons @> '["source_missing"]'::jsonb)
     and (status<>'baseline' or $6) and payload=$8::jsonb
     and (coalesce(resolved->>'verifiedBy','')<>'admin' or resolved=$7::jsonb) returning copy_id`, [actor.businessId, copy.copyId, JSON.stringify(resolved), JSON.stringify(reasons), fingerprint, allowHistory,JSON.stringify(expectedImage??null),JSON.stringify(copy)]);
   if (!result.rows.length) fail("La copia cambio mientras se verificaba. Recarga y reintenta.", 409);
@@ -109,7 +110,7 @@ export async function recordMaultResolution(db: PGlite, actor: AuthenticatedUser
 export async function listMaultQueue(db: PGlite, actor: AuthenticatedUser) {
   requireMaultAdmin(actor);
   return (await db.query<CopyRow>(`select ${columns} from mault_copies where business_id=$1
-    and status in ('pending','ready','review') and applied_at is null order by updated_at,copy_id limit 2`, [actor.businessId])).rows.map(view);
+    and status in ('pending','ready','review') and applied_at is null and not(reasons @> '["source_missing"]'::jsonb) order by updated_at,copy_id limit 2`, [actor.businessId])).rows.map(view);
 }
 /** Only the image metadata changes; eligibility, ordering and operational data stay intact. */
 export async function saveMaultCopyImage(db: PGlite, actor: AuthenticatedUser, copy: MaultIntakeCopy, image: MaultResolvedImage, token: string) {

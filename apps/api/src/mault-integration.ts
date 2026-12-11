@@ -1,5 +1,5 @@
 import type { PGlite } from "@electric-sql/pglite";
-import { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies, listMaultQueue,
+import { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies, listMaultQueue, maultFullReadCheckpoint, reconcileMaultReadPage,
   recordMaultResolution, maultPolicyReasons, applyMaultCopies, previewMaultSample, saveMaultCopyImage, requireMaultAdmin, inventoryTransaction, refreshMaultPriceReferences, type AuthenticatedUser } from "@ultimoturno/db";
 import { maultCopyFingerprint, maultResolvedImageMatches, maultImageTextKey, normalizeMaultCopy, type MaultCopyView, type MaultImageResult } from "@ultimoturno/domain";
 import { maultSource, resolveMaultImage, verifyMaultImage } from "./mault-source.js";
@@ -93,9 +93,14 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
         if (!connection.config.enabled) fail("La conexion Mault esta deshabilitada.", 409);
         const collections = await provider.collections();
         if (connection.config.collections.some(c => !collections.some(source => source.id === c.id))) fail("Una coleccion configurada no pertenece a la clave Mault.", 409);
+        const fullRead = maultFullReadCheckpoint(connection.next_page);
+        if (readOnly || fullRead) {
+          const resume = Boolean(fullRead && !fullRead.expired);
+          const page = await provider.page(resume ? fullRead!.nextPage : null, null);
+          return await reconcileMaultReadPage(db, actor, token, connection.next_page, page, resume);
+        }
         const page = await provider.page(connection.next_page, connection.watermark);
         const staged = await stageMaultPage(db, actor, token, page);
-        if (readOnly) return { ...staged, imported: 0 as const };
         const prepared = [];
         let imported = 0;
         for (const row of await listMaultQueue(db, actor)) {

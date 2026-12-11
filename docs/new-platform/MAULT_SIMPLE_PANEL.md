@@ -1,5 +1,21 @@
 # Mault: lectura completa y muestra de tres cartas
 
+## Conciliacion del listado actual — 11/12/2026
+
+Issue #43, base 325f436, Codex, rama codex/mault-source-reconciliation.
+`/read` consulta todas las paginas sin `since`; una respuesta incremental vacia
+no acredita que Mault este vacio. El checkpoint completo usa `next_page` existente
+con IDs vistos y paginas visitadas. Tras cinco minutos sin avanzar reinicia el
+recorrido; una falla conserva el avance y no retira copias por ausencia.
+Solo al completar se marca `source_missing` en las ausentes y se ocultan en
+listado, totales y cola. No se borran filas, recibos ni imagenes; al reaparecer
+el mismo ID se conserva su ingreso previo y no vuelve a sumarse. La verificacion
+de una imagen iniciada antes no puede quitar esa marca despues del cierre.
+No cambia stock, reservas, precios, configuracion ni importacion automatica.
+El proveedor no promete una instantanea entre paginas: cambios durante un
+recorrido pueden requerir otra lectura; cada ingreso sigue reconsultando la copia.
+Sin migraciones ni cambios de DTO o endpoints. Pruebas y release en el PR.
+
 ## Seccion MAULT — 09/12/2026
 
 Usuario solicita gestion propia y textos orientados a comenzar a cargar stock.
