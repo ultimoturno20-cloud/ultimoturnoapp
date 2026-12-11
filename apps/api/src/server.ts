@@ -4263,7 +4263,7 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
       if (!user.roles?.includes("admin")) throw Object.assign(new Error("Se requiere administrador."), { statusCode: 403 });
       const source = process.env.MAULT_BUSINESS_ID === user.businessId && process.env.MAULT_API_KEY
         ? { baseUrl: process.env.MAULT_API_URL || "https://mault.xyz/api", apiKey: process.env.MAULT_API_KEY } : null;
-      const service = maultService(db, user, source, { invalidate: () => stockReadCache.delete(user.businessId) });
+      const service = maultService(db, user, source, { invalidate: () => stockReadCache.delete(user.businessId), exchangeRate: async () => (await getBlueExchangeRate()).sell });
       const action = url.pathname.slice("/integrations/mault/".length);
       if (action === "status" && request.method === "GET") { sendJson(response, 200, await service.status()); return; }
       if (action === "collections" && request.method === "GET") { sendJson(response, 200, await service.collections()); return; }
@@ -4272,6 +4272,8 @@ export async function handleRequest(request: IncomingMessage, response: ServerRe
       if (action === "run" && request.method === "POST") { sendJson(response, 200, await service.run()); return; }
       if (action === "read" && request.method === "POST") { sendJson(response, 200, await service.run(true)); return; }
       if (action === "images/resolve" && request.method === "POST") { sendJson(response, 200, await service.resolveImage(await readJson(request, 2048))); return; }
+      if (action === "priced/preview" && request.method === "POST") { sendJson(response, 200, await service.pricedPreview(await readJson(request, 2048))); return; }
+      if (action === "priced/apply" && request.method === "POST") { sendJson(response, 200, await service.pricedApply(await readJson(request, 2048))); return; }
       if (action === "sample" && request.method === "POST") { sendJson(response, 200, await service.sample(await readJson(request, 8192))); return; }
       if (action === "sample/apply" && request.method === "POST") { sendJson(response, 200, await service.apply(await readJson(request, 8192), true)); return; }
       if (action === "apply" && request.method === "POST") { sendJson(response, 200, await service.apply(await readJson(request, 8192))); return; }

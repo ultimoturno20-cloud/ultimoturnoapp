@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { defaultMaultSyncConfig, inventoryTags, maultCopyFingerprint, maultResolvedImageMatches, type MaultSyncConfig, type MaultCopyView, type MaultSamplePreview, type MaultImageResult } from "@ultimoturno/domain";
+import { defaultMaultSyncConfig, inventoryTags, maultCopyFingerprint, maultResolvedImageMatches, type MaultSyncConfig, type MaultCopyView, type MaultSamplePreview, type MaultImageResult, type MaultPricedIntakePreview } from "@ultimoturno/domain";
 import type { ApiOptions } from "./admin-api.js";
 import { readAllMault } from "./mault-reading.js";
 import { importApprovedMault } from "./mault-approved-import.js";
@@ -30,6 +30,7 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
   const [busy,setBusy]=useState(false),[feedback,setFeedback]=useState("");
   const [condition,setCondition]=useState(false),[notCounted,setNotCounted]=useState(false);
   const [sample,setSample]=useState<MaultSamplePreview|null>(null);
+  const [pricedPreview,setPricedPreview]=useState<MaultPricedIntakePreview|null>(null);
   const [reading,setReading]=useState(false),[progress,setProgress]=useState("");
   const [importingApproved,setImportingApproved]=useState(false);
   const active=useRef(false),stopReading=useRef(false),mounted=useRef(true);
@@ -97,7 +98,7 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
     return()=>{cancelled=true;};
   },[imagePageKey,status?.configured,busy,tab,imageRetry,failedImageKey,request]);
   async function act(action:()=>Promise<void>){
-    if(active.current)return;active.current=true;setBusy(true);setImagesLoading(false);setFeedback("");setSample(null);setNotCounted(false);
+    if(active.current)return;active.current=true;setBusy(true);setImagesLoading(false);setFeedback("");setSample(null);setPricedPreview(null);setNotCounted(false);
     try{await imagePending.current?.catch(()=>undefined);await action();}catch(error){if(mounted.current)setFeedback(error instanceof Error?error.message.replace(/^(GET|PUT|POST) .+ -> \d+: /,""):"No pudimos completar la acción. Actualizá el estado para comprobar el resultado.");}
     finally{active.current=false;if(mounted.current)setBusy(false);}
   }
@@ -117,8 +118,9 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
       if(!mounted.current)return;
       let refreshWarning="";
       try {await refresh(false,0);} catch {refreshWarning=" No se pudo actualizar la pantalla; recargá para ver las cantidades.";}
-      if(result.sample){setSample(result.sample);setFeedback("Hay datos pendientes en las copias confirmadas. No se cargó ninguna; abajo se indica qué falta resolver.");}
-      else setFeedback((result.stopped?"Carga detenida antes de sumar stock.":result.imported||result.repeated?`Carga completada: ${result.imported} copia(s) agregadas; ${result.repeated} ya estaban ingresadas. Precios conservados e importación automática apagada.`:"No hay copias nuevas aprobadas para cargar. Las históricas y las ya ingresadas no se vuelven a sumar.")+refreshWarning);
+      setPricedPreview(result.preview);
+      if(result.preview&&!result.preview.canApply){setFeedback("Hay datos o precios pendientes. No se cargó ninguna copia; abajo se indica qué falta resolver."+refreshWarning);}
+      else setFeedback((result.stopped?"Carga detenida antes de sumar stock.":result.imported||result.repeated?`Carga completada: ${result.imported} copia(s) agregadas; ${result.repeated} ya estaban ingresadas. Precios calculados por UT e importación automática apagada.`:"No hay copias nuevas aprobadas para cargar. Las históricas y las ya ingresadas no se vuelven a sumar.")+refreshWarning);
     } catch(error) { await refresh(false,0).catch(()=>undefined);throw error; }
     finally {if(mounted.current){setReading(false);setImportingApproved(false);}}
   }
@@ -159,20 +161,22 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
           <h4>Datos que hay que revisar antes de cargar</h4>
           {([ ["requireReviewed","Exigir que la carta esté aprobada en Mault"],["requireStorage","Exigir una caja o ubicación asignada en Mault"],["acceptRecordedCondition","Usar la condición que informa Mault sin confirmarla en cada carga"] ] as const).map(([key,label])=><label key={key} className="mault-check"><input type="checkbox" checked={draft[key]} onChange={event=>setDraft({...draft,[key]:event.target.checked})}/>{label}</label>)}
           <p>La condición NM puede ser un valor inicial del escáner. Confirmala con la carta física antes de cargarla.</p>
-          <details><summary>Opciones avanzadas: importación automática y precios</summary><div className="mault-options"><label className="mault-check"><input type="checkbox" checked={draft.autoImport} onChange={event=>setDraft({...draft,autoImport:event.target.checked})}/>Permitir el ingreso automático de nuevas copias verificadas</label><p>Esta opción permite que las sincronizaciones automáticas sumen unidades cuando cumplen los requisitos. Dejala apagada para revisar y confirmar cada carga desde esta pantalla.</p><label>Precio único ARS para cartas nuevas (opcional)<input type="number" min={800} step={100} value={draft.newItemPriceArs??""} onChange={event=>setDraft({...draft,newItemPriceArs:event.target.value?Number(event.target.value):null})}/></label><p>Se usa como precio inicial de cartas nuevas en otros modos de ingreso. No cambia los precios existentes. La carga asistida de esta pantalla siempre usa una ficha y un precio existentes.</p></div></details>
+          <details><summary>Opciones avanzadas: modos anteriores de ingreso</summary><div className="mault-options"><label className="mault-check"><input type="checkbox" checked={draft.autoImport} onChange={event=>setDraft({...draft,autoImport:event.target.checked})}/>Permitir el ingreso automático de nuevas copias verificadas</label><p>Dejala apagada para usar el botón de importación manual. Ese botón toma la aprobación de Mault y calcula el precio con las reglas de UT.</p><label>Precio único ARS para modos anteriores (opcional)<input type="number" min={800} step={100} value={draft.newItemPriceArs??""} onChange={event=>setDraft({...draft,newItemPriceArs:event.target.value?Number(event.target.value):null})}/></label><p>Este importe solo pertenece a los modos anteriores de ingreso. El botón «Importar nuevas confirmadas de Mault» calcula los precios con UT y no usa este valor.</p></div></details>
           <div className="mault-toolbar"><button type="submit" className="primary-action">Guardar conexión y colecciones</button><button type="button" className="secondary-action" onClick={()=>void act(()=>refresh(true))}>Descartar cambios</button></div>
         </fieldset></form>
       </>:tab==="cards"?<>
         <h3>Cartas y estados</h3><p>Una copia puede figurar en Mault sin estar cargada en UltimoTurno. «Ya estaban en Mault» significa que estaba en la primera lectura; «Cargadas al inventario» indica un ingreso confirmado desde esta conexión.</p>
         <div className="mault-summary">{Object.entries(labels).map(([key,label])=><span key={key}>{label}: <strong>{status.totals[key]||0}</strong></span>)}</div><div className="mault-toolbar">{filterControl}<button type="button" className="secondary-action" onClick={()=>setTab("intake")}>Ir a cargar stock</button></div>{cardList(false)}
       </>:<>
-        <section className="mault-step"><h3>Importar las nuevas confirmadas en Mault</h3><p>Escaneá y aprobá las cartas en Mault. Este botón trae el listado, busca sus fichas y suma las copias nuevas aprobadas. Usa la condición registrada en Mault y conserva los precios existentes. Para esta prueba admite hasta tres copias.</p>
+        <section className="mault-step"><h3>Importar las nuevas confirmadas en Mault</h3><p>Escaneá y aprobá las cartas en Mault. Este botón trae las nuevas, vincula sus imágenes y calcula el precio con las reglas actuales de UT al sumarlas al stock. Crea la ficha si hace falta y actualiza el precio de las cartas del lote. Para esta prueba admite hasta tres copias.</p>
           <button type="button" className="primary-action" disabled={busy||!status.configured||!status.config.enabled||status.config.autoImport||!status.config.acceptRecordedCondition||!status.config.requireReviewed} onClick={()=>void act(importNewApproved)}>Importar nuevas confirmadas de Mault</button>
           {(!status.config.acceptRecordedCondition||!status.config.requireReviewed)&&<p>Para usar este flujo, activá una sola vez «Usar la condición que informa Mault» y «Exigir que la carta esté aprobada en Mault» en Conexión y colecciones.</p>}
           {importingApproved&&progress&&<p role="status" aria-live="polite">{progress}</p>}
           {importingApproved&&reading&&<button type="button" className="secondary-action" onClick={()=>{stopReading.current=true;}}>Detener antes de cargar</button>}
           <p>Es una carga manual: la importación automática sigue apagada. Las copias históricas y las ya ingresadas quedan fuera de este botón.</p>
+          <p>La aprobación y la condición se toman de Mault. Si falta una imagen exacta o una referencia de precio, no se carga el lote y se muestra el motivo.</p>
         </section>
+        {pricedPreview&&<section className="mault-step" aria-label="Resultado de la importación"><h3>{pricedPreview.canApply?"Precios calculados por UT":"Pendientes antes de cargar"}</h3>{pricedPreview.lines.map(line=><article className="mault-sample-line" key={line.copyId}><strong>{line.name}</strong><p>{line.expansion} · #{line.number} · {line.language} · {line.condition} · {line.finish}</p>{line.salePrice&&<p>Precio UT: {money(line.salePrice.priceArs,"ARS")} · {money(line.salePrice.priceUsd,"USD")} · {({coolstuff:"CoolStuff",tcgplayer:"TCGplayer",pricecharting:"PriceCharting"})[line.salePrice.source]}</p>}{line.reasons.map(reason=><p key={reason}>{reasonLabel(reason)}</p>)}</article>)}</section>}
         <details><summary>Carga individual e histórico (opciones de revisión)</summary>
         <p className="mault-help">La carga asistida agrega hasta tres copias por vez a cartas que ya tienen ficha y precio en UltimoTurno. Conserva sus precios de venta. Cada entrada de Mault representa una copia física.</p>
         <section className="mault-step"><h3>1. Traé el listado de Mault</h3><p>Lee el listado completo y, al terminar, retira de esta pantalla las copias que ya no existen en Mault. Conserva el stock, los precios y el historial de ingresos.</p><div className="mault-toolbar"><button type="button" className="primary-action" disabled={busy||!status.configured||!status.config.enabled} onClick={()=>void act(readEverything)}>{reading?"Trayendo cartas de Mault…":"Traer cartas de Mault"}</button>{reading&&<button type="button" className="secondary-action" onClick={()=>{stopReading.current=true;setProgress(previous=>previous+" Deteniendo la lectura actual…");}}>Detener lectura</button>}</div>

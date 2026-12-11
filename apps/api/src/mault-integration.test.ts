@@ -200,7 +200,7 @@ test("Mault routes require authentication and never disclose the source key", as
   t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
   const address = server.address(); assert.ok(address && typeof address !== "string"); const base = `http://127.0.0.1:${address.port}`;
   assert.equal((await fetch(base + "/integrations/mault/status")).status, 401);
-  for (const route of ["read", "sample", "sample/apply", "images/resolve"]) assert.equal((await fetch(base + "/integrations/mault/" + route, {method:"POST"})).status, 401);
+  for (const route of ["read", "sample", "sample/apply", "images/resolve", "priced/preview", "priced/apply"]) assert.equal((await fetch(base + "/integrations/mault/" + route, {method:"POST"})).status, 401);
   const result = await fetch(base + "/integrations/mault/status", { headers: { "X-UltimoTurno-Access-Key": "mault-http-qa-only" } });
   assert.equal(result.status, 200); const text = await result.text(); assert.ok(!text.includes("mv_fixture_hidden")); assert.equal(JSON.parse(text).configured, false);
 });

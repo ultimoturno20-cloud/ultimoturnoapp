@@ -1,7 +1,8 @@
 import type { PGlite } from "@electric-sql/pglite";
 import { getMaultConnection, saveMaultConnection, claimMaultLease, releaseMaultLease, stageMaultPage, listMaultCopies, listMaultQueue, maultFullReadCheckpoint, reconcileMaultReadPage,
-  recordMaultResolution, maultPolicyReasons, applyMaultCopies, previewMaultSample, saveMaultCopyImage, requireMaultAdmin, inventoryTransaction, refreshMaultPriceReferences, type AuthenticatedUser } from "@ultimoturno/db";
-import { maultCopyFingerprint, maultResolvedImageMatches, maultImageTextKey, normalizeMaultCopy, type MaultCopyView, type MaultImageResult } from "@ultimoturno/domain";
+  recordMaultResolution, maultPolicyReasons, applyMaultCopies, previewMaultSample, saveMaultCopyImage, requireMaultAdmin, inventoryTransaction, refreshMaultPriceReferences,
+  previewMaultPricedIntake, applyMaultPricedIntake, getMaultPricedPreviewIds, getMaultPricedReceipt, type AuthenticatedUser } from "@ultimoturno/db";
+import { maultCopyFingerprint, maultResolvedImageMatches, maultImageTextKey, normalizeMaultCopy, type MaultCopyView, type MaultImageResult, type MaultPricedIntakeApplyInput } from "@ultimoturno/domain";
 import { maultSource, resolveMaultImage, verifyMaultImage } from "./mault-source.js";
 
 type PrivateSource = { baseUrl: string; apiKey: string };
@@ -24,7 +25,8 @@ function sampleInput(input: unknown, applying = false) {
   return body as { copyIds: string[]; conditionConfirmed: boolean; confirmNotCounted?: boolean; expected?: Array<{copyId:string;fingerprint:string;inventoryItemId:string}> };
 }
 export function maultService(db: PGlite, actor: AuthenticatedUser, source: PrivateSource | null,
-  { fetcher = fetch, invalidate = () => {} }: { fetcher?: typeof fetch; invalidate?: () => void } = {}) {
+  { fetcher = fetch, invalidate = () => {}, exchangeRate = async () => fail("No hay un tipo de cambio válido de UT.",503) }:
+  { fetcher?: typeof fetch; invalidate?: () => void; exchangeRate?: () => Promise<number> } = {}) {
   requireMaultAdmin(actor);
   const client = () => source ? maultSource(source, fetcher) : fail("Mault no esta configurado para este negocio.", 503);
   async function prepare(row: MaultCopyView, conditionConfirmed: boolean, history: boolean) {
@@ -42,7 +44,42 @@ export function maultService(db: PGlite, actor: AuthenticatedUser, source: Priva
     await recordMaultResolution(db, actor, row.copy, resolved, reasons, history, row.resolved);
     return { copyId: row.copyId, ready: !reasons.length && Boolean(resolved), reasons };
   }
+  async function preparePriced(ids:string[],token:string) {
+    const {config}=await getMaultConnection(db,actor);
+    if(!config.enabled||config.autoImport||!config.acceptRecordedCondition||!config.requireReviewed)
+      fail("Usá la aprobación y condición de Mault, con la importación automática apagada.",409);
+    for(const id of ids) {
+      const raw=await client().card(id),copy=normalizeMaultCopy(raw);
+      if(copy.copyId!==id||!config.collections.some(c=>c.id===copy.collectionId))fail("La copia o su colección cambiaron en Mault.",409);
+      await stageMaultPage(db,actor,token,{cards:[raw],nextPage:null,nextSince:new Date().toISOString()},false);
+      const row=(await listMaultCopies(db,actor,{ids:[id]})).copies[0];
+      if(!row)fail("La copia ya no está disponible. Volvé a traer el listado.",409);
+      if(!row.appliedAt)await prepare(row,false,false);
+    }
+  }
   return {
+    async pricedPreview(input:unknown) {
+      const body=object(input);
+      if(Object.keys(body).some(k=>k!=="copyIds")||!Array.isArray(body.copyIds)||!body.copyIds.length||body.copyIds.length>3
+        ||new Set(body.copyIds).size!==body.copyIds.length||body.copyIds.some(id=>typeof id!=="string"||!id||id.length>200))fail("Seleccioná entre una y tres copias nuevas distintas.");
+      const ids=body.copyIds as string[],rows=(await listMaultCopies(db,actor,{ids})).copies;
+      if(rows.length!==ids.length)fail("Una copia no pertenece al negocio.",404);
+      if(rows.some(row=>row.appliedAt||row.status==="baseline"))fail("Este botón solo carga copias nuevas, todavía no ingresadas.",409);
+      const {token}=await claimMaultLease(db,actor);
+      try {
+        await preparePriced(ids,token);
+        return await previewMaultPricedIntake(db,actor,ids,await exchangeRate(),token);
+      } finally {await releaseMaultLease(db,actor,token);}
+    },
+    async pricedApply(input:unknown) {
+      const body=object(input) as MaultPricedIntakeApplyInput;
+      const previous=await getMaultPricedReceipt(db,actor,body);if(previous)return previous;
+      const ids=await getMaultPricedPreviewIds(db,actor,body),{token}=await claimMaultLease(db,actor);
+      try {
+        await preparePriced(ids,token);
+        return await applyMaultPricedIntake(db,actor,body,await exchangeRate(),token);
+      } finally {invalidate();await releaseMaultLease(db,actor,token);}
+    },
     async collections() { return { collections: await client().collections() }; },
     async status() { const connection = await getMaultConnection(db, actor); return { configured: Boolean(source), config: connection.config,
       version: connection.version, baselineComplete: connection.baseline_complete, lastSyncAt: connection.last_sync_at,

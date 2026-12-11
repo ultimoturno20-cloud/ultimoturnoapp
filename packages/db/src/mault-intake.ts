@@ -132,7 +132,7 @@ export function maultPolicyReasons(copy: MaultIntakeCopy, config: MaultSyncConfi
   if (!config.acceptRecordedCondition && !conditionConfirmed) reasons.push("condition_confirmation_required");
   return reasons;
 }
-function matchesMaultStock(copy: MaultIntakeCopy, asset: Pick<MaultResolvedImage, "name" | "expansion">, i: DbStockRow) {
+export function matchesMaultStock(copy: MaultIntakeCopy, asset: Pick<MaultResolvedImage, "name" | "expansion">, i: DbStockRow) {
   const same = (a: unknown, b: unknown) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
   return !i.ownerUserId && i.itemKind !== "folder" && maultCardNameKey(i.product.name) === maultCardNameKey(asset.name)
     && maultReferenceExpansion(i.product.expansion) === maultReferenceExpansion(asset.expansion) && maultNumbersMatch(i.product.number || "", copy.number)

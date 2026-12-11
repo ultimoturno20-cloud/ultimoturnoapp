@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { defaultMaultSyncConfig, type MaultCopyView, type MaultSamplePreview } from "@ultimoturno/domain";
+import { defaultMaultSyncConfig, type MaultCopyView, type MaultPricedIntakePreview } from "@ultimoturno/domain";
 import { importApprovedMault } from "../src/mault-approved-import.js";
 
 const row = (id: string, status = "pending", approved = true): MaultCopyView => ({ copyId: id, status, appliedAt: status === "imported" ? "2026-12-11T00:00:00Z" : null,
@@ -10,6 +10,7 @@ const row = (id: string, status = "pending", approved = true): MaultCopyView => 
 
 function fixture(rows: MaultCopyView[]) {
   const calls: Array<{ path: string; body?: unknown }> = [];
+  let selectedIds:string[]=[];
   const state = { config: { ...defaultMaultSyncConfig(), enabled: true, requireReviewed: true, acceptRecordedCondition: true },
     blocked: false, failApply: false, stop: false, stopAfterSample: false, reviewedAfterSample: true, statusCalls: 0, changedFinalPolicy: false, malformed: false };
   const request = async <T>(path: string, options?: { body?: unknown }) => {
@@ -19,14 +20,18 @@ function fixture(rows: MaultCopyView[]) {
     if (path.endsWith("/read")) return { staged: rows.length, more: false, imported: 0 } as T;
     if (path.includes("/preview?")) { const offset = Number(new URL("https://qa" + path).searchParams.get("offset"));
       return { copies: rows.slice(offset, offset + 50), totals: { all: rows.length }, offset, limit: 50 } as T; }
-    if (path.endsWith("/sample")) {
+    if (path.endsWith("/priced/preview")) {
       const ids = (options?.body as { copyIds: string[] }).copyIds;
+      selectedIds=ids;
       if (state.stopAfterSample) state.stop = true;
-      return { canApply: !state.blocked, lines: rows.filter(r => ids.includes(r.copyId)).map(r => ({ copy: state.reviewedAfterSample ? r : { ...r, copy: { ...r.copy, reviewed: false } },
-        inventoryItemId: state.malformed ? null : "11111111-1111-4111-8111-111111111111", quantityBefore: 0, quantityAfter: 1, priceArs: 1250.5, priceUsd: 2.75, reasons: state.blocked ? ["Sin coincidencia exacta"] : [] })) } as MaultSamplePreview as T;
+      return { previewId:"11111111-1111-4111-8111-111111111111",snapshotHash:"a".repeat(64),generatedAt:"2026-12-11T00:00:00Z",expiresAt:"2099-01-01T00:00:00Z",
+        canApply: !state.blocked&&state.reviewedAfterSample, lines: rows.filter(r => ids.includes(r.copyId)).map(r => ({ copyId:r.copyId,fingerprint:"qa",name:r.copy.name,
+        expansion:"QA",number:"001",language:"EN",condition:"NM",finish:"normal",action:"create",inventoryItemId:null, quantityBefore: 0, quantityAfter: 1,
+        salePrice:state.malformed?null:{source:"tcgplayer",referenceUsd:2.75,exchangeRateArs:1234,priceArs:3400,priceUsd:2.76},
+        reasons: state.blocked ? ["Sin coincidencia exacta"] : !state.reviewedAfterSample?["Aprobá esta carta en Mault."]:[] })) } as MaultPricedIntakePreview as T;
     }
     if (path.endsWith("/apply")) {
-      const ids = (options?.body as { copyIds: string[] }).copyIds;
+      const ids = selectedIds;
       for (const r of rows.filter(r => ids.includes(r.copyId))) { r.appliedAt = "2026-12-11T01:00:00Z"; r.status = "imported"; }
       if (state.failApply) throw Error("Respuesta perdida QA");
       return { imported: ids.length, repeated: 0 } as T;
@@ -41,24 +46,24 @@ test("one manual action discovers approved new copies across all pages, reuses s
   const result = await importApprovedMault(f.request, () => {}, () => false);
   assert.equal(result.imported, 3);
   assert.ok(f.calls.some(c => c.path.endsWith("offset=50")));
-  const sample = f.calls.find(c => c.path.endsWith("/sample"))!;
-  assert.deepEqual(sample.body, { copyIds: ["a", "b", "c"], conditionConfirmed: false });
+  const sample = f.calls.find(c => c.path.endsWith("/priced/preview"))!;
+  assert.deepEqual(sample.body, { copyIds: ["a", "b", "c"] });
   const applies = f.calls.filter(c => c.path.endsWith("/apply")); assert.equal(applies.length, 1);
-  const body = applies[0].body as { expected: Array<{ copyId: string; fingerprint: string }>; conditionConfirmed: boolean; confirmNotCounted: boolean };
-  assert.equal(body.conditionConfirmed, false); assert.equal(body.confirmNotCounted, true);
-  assert.deepEqual(body.expected.map(e => e.copyId), ["a", "b", "c"]); assert.ok(body.expected.every(e => e.fingerprint));
+  const body = applies[0].body as { previewId:string;snapshotHash:string;requestId:string };
+  assert.deepEqual(Object.keys(body).sort(),["previewId","requestId","snapshotHash"]);
+  assert.equal(body.previewId,"11111111-1111-4111-8111-111111111111");assert.equal(body.snapshotHash,"a".repeat(64));assert.ok(body.requestId);
   assert.ok(!f.calls.some(c => c.path.endsWith("/config")));
 });
 
-test("missing matches, revoked approval and invalid item never call apply; batches over three are not truncated", async () => {
+test("missing quote, revoked approval and blocked identity never call apply; new items need no existing ficha and batches over three are not truncated", async () => {
   for (const mode of ["blocked", "revoked", "malformed"] as const) {
     const f = fixture([row("a")]); f.state.blocked = mode === "blocked"; f.state.reviewedAfterSample = mode !== "revoked"; f.state.malformed = mode === "malformed";
     const result = await importApprovedMault(f.request, () => {}, () => false);
-    assert.equal(result.sample?.canApply, false); assert.equal(f.calls.some(c => c.path.endsWith("/apply")), false);
+    assert.equal(result.preview?.canApply, false); assert.equal(f.calls.some(c => c.path.endsWith("/apply")), false);
   }
   const f = fixture([row("a"), row("b"), row("c"), row("d")]);
   await assert.rejects(importApprovedMault(f.request, () => {}, () => false), /más de tres/);
-  assert.equal(f.calls.some(c => c.path.endsWith("/sample") || c.path.endsWith("/apply")), false);
+  assert.equal(f.calls.some(c => c.path.endsWith("/priced/preview") || c.path.endsWith("/apply")), false);
 });
 
 test("stored policy and automatic-import guards are checked before reading and before committing", async () => {
@@ -74,7 +79,7 @@ test("stored policy and automatic-import guards are checked before reading and b
 test("empty, stop and lost-response recovery never manufacture intake or blindly replay POST apply", async () => {
   const empty = fixture([row("history", "baseline"), row("already", "imported"), row("unapproved", "pending", false)]);
   assert.equal((await importApprovedMault(empty.request, () => {}, () => false)).imported, 0);
-  assert.equal(empty.calls.some(c => c.path.endsWith("/sample")), false);
+  assert.equal(empty.calls.some(c => c.path.endsWith("/priced/preview")), false);
   const stop = fixture([row("a")]);
   assert.equal((await importApprovedMault(stop.request, () => {}, () => true)).stopped, true); assert.equal(stop.calls.some(c => c.path.endsWith("/apply")), false);
   const lateStop = fixture([row("a")]); lateStop.state.stopAfterSample = true;
