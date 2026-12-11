@@ -1,5 +1,20 @@
 # Mault: lectura completa y muestra de tres cartas
 
+## Confirmacion unica en Mault — 11/12/2026
+
+Issue #43, base 54c470d, Codex, rama codex/mault-approved-manual-import.
+Nuevo boton manual para traer, verificar e ingresar hasta tres copias nuevas
+aprobadas en Mault, sin seleccion ni confirmacion fisica repetida en UT.
+Requiere las preferencias existentes requireReviewed y acceptRecordedCondition;
+se guardan una vez por cuenta. El boton no guarda configuracion ni activa autoImport.
+Lee todas las paginas; excluye baseline, ingresadas y pendientes de aprobacion.
+Mas de tres elegibles detiene la prueba sin elegir un subconjunto silencioso.
+Reutiliza sample/apply existentes con conditionConfirmed=false: la politica de
+Mault acredita la condicion. Ficha, imagen, precio e identidad siguen revalidados
+por el servidor; cualquier bloqueo impide el lote completo. Sin reintentos POST
+automaticos ni modificaciones de precios. Historico individual queda plegado.
+Sin contratos, endpoints, migraciones o cambios de politica de otros negocios.
+
 ## Conciliacion del listado actual — 11/12/2026
 
 Issue #43, base 325f436, Codex, rama codex/mault-source-reconciliation.
