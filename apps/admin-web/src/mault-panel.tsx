@@ -31,6 +31,7 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
   const [sample,setSample]=useState<MaultSamplePreview|null>(null);
   const [reading,setReading]=useState(false),[progress,setProgress]=useState("");
   const active=useRef(false),stopReading=useRef(false),mounted=useRef(true);
+  const pageRequestVersion=useRef(0);
   const [tagTexts,setTagTexts]=useState<Record<string,string>>({});
   const [failedImages,setFailedImages]=useState<Set<string>>(new Set());
   const [imageErrors,setImageErrors]=useState<Record<string,string>>({}),[imagesLoading,setImagesLoading]=useState(false),[imageRetry,setImageRetry]=useState(0);
@@ -39,12 +40,13 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
   const imagePageKey=page?JSON.stringify([filter,offset,page.copies.map(imageKey)]):"";
   const failedImageKey=[...failedImages].sort().join("|");
   async function refresh(loadDraft=false,nextOffset=offset) {
+    const requestVersion=++pageRequestVersion.current;
     const result=await request<Status>("/integrations/mault/status");
-    if(!mounted.current)return;
+    if(!mounted.current||requestVersion!==pageRequestVersion.current)return;
     setStatus(result);
     if(loadDraft||!status){setDraft(result.config);setVersion(result.version);setTagTexts({});}
     const next=await request<Page>(`/integrations/mault/preview?status=${filter}&offset=${nextOffset}`);
-    if(mounted.current)setPage(next);
+    if(mounted.current&&requestVersion===pageRequestVersion.current)setPage(next);
   }
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;stopReading.current=true;};},[]);
   useEffect(()=>{
@@ -55,9 +57,9 @@ export const MaultPanel = forwardRef<MaultPanelHandle,{request:Request}>(functio
     return()=>controller.abort();
   },[request]);
   useEffect(()=>{
-    const controller=new AbortController();setPage(null);
-    void request<Page>(`/integrations/mault/preview?status=${filter}&offset=${offset}`,{signal:controller.signal}).then(result=>{if(!controller.signal.aborted)setPage(result);})
-      .catch(error=>{if(!controller.signal.aborted)setFeedback(error instanceof Error?error.message:"No pudimos mostrar las cartas. Usá Actualizar estado para reintentar.");});
+    const controller=new AbortController(),requestVersion=++pageRequestVersion.current;setPage(null);
+    void request<Page>(`/integrations/mault/preview?status=${filter}&offset=${offset}`,{signal:controller.signal}).then(result=>{if(!controller.signal.aborted&&requestVersion===pageRequestVersion.current)setPage(result);})
+      .catch(error=>{if(!controller.signal.aborted&&requestVersion===pageRequestVersion.current)setFeedback(error instanceof Error?error.message:"No pudimos mostrar las cartas. Usá Actualizar estado para reintentar.");});
     return()=>controller.abort();
   },[filter,offset,request]);
   useEffect(()=>{
