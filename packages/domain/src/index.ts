@@ -15,6 +15,7 @@ export * from "./catalog-picker.js";
 export * from "./lot-quotes.js";
 export * from "./mault-intake.js";
 export * from "./mault-sync.js";
+export * from "./mault-priced-intake.js";
 export * from "./mault-price-references.js";
 export * from "./available-stock-reset.js";
 export * from "./reseller-sector.js";
