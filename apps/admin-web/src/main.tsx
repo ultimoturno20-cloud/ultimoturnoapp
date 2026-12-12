@@ -12,6 +12,7 @@ import { InventoryPagination } from "./inventory-pagination.js";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
 import { createAdminApi, type ApiOptions } from "./admin-api.js";
+import { createBackgroundRefresh, isLiveClaimView } from "./admin-background-refresh.js";
 import { stockItemValues } from "./stock-value.js";
 import { defaultResellerCatalogFilters, filterResellerCatalog, resellerCatalogTags, type ResellerCatalogItem, type ResellerCatalogFilters } from "./reseller-catalog.js";
 import "./styles.css";
@@ -1032,6 +1033,13 @@ function App() {
   const [importRuns, setImportRuns] = useState<ImportRunRow[]>([]);
   const [intakeSearchRevision, setIntakeSearchRevision] = useState(0);
   const [claims, setClaims] = useState<ClaimsWorkspace>(() => emptyClaimsWorkspace());
+  const [backgroundClaims] = useState(() => createBackgroundRefresh(async signal => {
+    await adminApi.readAndApply(() => api<ClaimsWorkspace>("/claims", { signal }), workspace => {
+      if (signal.aborted) return;
+      setClaims(workspace);
+      setLastSyncedAt(new Date().toISOString());
+    });
+  }, () => activeViewRefreshes.current === 0));
   const [claimPlans, setClaimPlans] = useState<ClaimPlansResponse>({ plans: [] });
   const [priceChartingCache, setPriceChartingCache] = useState<{ entries: PriceChartingCacheEntry[]; status: PriceChartingCacheStatus }>({ entries: [], status: emptyPriceChartingStatus() });
   const [priceChartingAutoRefresh, setPriceChartingAutoRefresh] = useState<PriceChartingAutoRefreshStatus>(() => emptyPriceChartingAutoRefreshStatus());
@@ -1227,7 +1235,11 @@ function App() {
     if (existing?.revision === adminApi.revision()) return existing.request;
     activeViewRefreshes.current += 1;
     setViewRefreshing(true);
-    const request = adminApi.readAndApply(async () => {
+    const request = (async () => {
+      // A late partial claim read must not overwrite an explicit sector read.
+      // Reserve the full refresh above before cancelling the background read.
+      await backgroundClaims.stop();
+      await adminApi.readAndApply(async () => {
       const updates: Array<() => void> = [];
       if (targetView === "dashboard") {
         const [stockData, movementData, auditData, salesData] = await Promise.all([
@@ -1316,7 +1328,8 @@ function App() {
       updates.forEach((apply) => apply());
       loadedViewsAt.current.set(targetView, { at: Date.now(), revision: adminApi.revision() });
       setLastSyncedAt(new Date().toISOString());
-    });
+      });
+    })();
     viewRefreshRequests.current.set(targetView, { revision: adminApi.revision(), request });
     try { await request; }
     finally {
@@ -1426,7 +1439,7 @@ function App() {
   useEffect(() => {
     if (!initialLoadComplete || accessRequired) return;
     let priceReloading = false;
-    const sync = () => {
+    const sync = (background = false) => {
       if (document.visibilityState !== "visible") return;
       if (priceReloading) return;
       if (pendingPriceRefresh.current) {
@@ -1434,19 +1447,23 @@ function App() {
         void refreshStock(true).catch(()=>{pendingPriceRefresh.current=true;}).finally(()=>{priceReloading=false;});
         return;
       }
-      void refreshViewData(view).catch(() => undefined);
+      if (background) {
+        if (isLiveClaimView(view)) void backgroundClaims.refresh().catch(() => undefined);
+      } else void refreshViewData(view).catch(() => undefined);
     };
-    const interval = window.setInterval(sync, 15000);
+    const interval = window.setInterval(() => sync(true), 15000);
+    const onFocus = () => sync();
     const onVisibility = () => { if (document.visibilityState === "visible") sync(); };
     const onPriceChange = (event:StorageEvent) => { if(event.key===storePriceChangeKey){pendingPriceRefresh.current=true;adminApi.invalidate();sync();} };
-    window.addEventListener("focus", sync);
+    window.addEventListener("focus", onFocus);
     window.addEventListener("storage", onPriceChange);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.clearInterval(interval);
-      window.removeEventListener("focus", sync);
+      window.removeEventListener("focus", onFocus);
       window.removeEventListener("storage", onPriceChange);
       document.removeEventListener("visibilitychange", onVisibility);
+      void backgroundClaims.stop();
     };
   }, [accessRequired, initialLoadComplete, view]);
 
@@ -2771,7 +2788,7 @@ function App() {
             <span className={`profile-badge ${environment.allowExamples ? "examples" : "pilot"}`}>{environment.dataProfile}</span>
             <span className={`profile-badge blue-rate-badge ${blueRate.fallback ? "fallback" : ""}`} title={blueRate.source}>Dólar {formatArs(blueRate.sell)}</span>
           </div>
-          <span className={`live-sync-status ${viewRefreshing ? "syncing" : ""}`}><i />{viewRefreshing ? "Sincronizando" : lastSyncedAt ? `En vivo · ${new Date(lastSyncedAt).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })}` : "En vivo"}</span>
+          <span className={`live-sync-status ${viewRefreshing ? "syncing" : ""}`} title={isLiveClaimView(view) ? "El claim se actualiza cada 15 segundos. El stock se recarga al actualizar el sector o guardar cambios." : "Se actualiza al entrar, volver a la pestaña, guardar cambios o pulsar Actualizar sector."}><i />{viewRefreshing ? "Sincronizando" : lastSyncedAt ? `${isLiveClaimView(view) ? "Claim en vivo" : "Actualizado"} · ${new Date(lastSyncedAt).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })}` : "Pendiente de actualizar"}</span>
           <button className="secondary-action header-refresh" title="Actualizar sector" aria-label={viewRefreshing ? "Actualizando" : "Actualizar sector"} disabled={viewRefreshing} onClick={() => void refreshViewData(view, true).catch(showError)}><Icon name="refresh" />{viewRefreshing ? "Actualizando" : "Actualizar sector"}</button>
           {readLocalStorage(adminSessionTokenKey) ? <button className="secondary-action" onClick={() => void logoutPanel()}>Salir</button> : null}
         </div>
